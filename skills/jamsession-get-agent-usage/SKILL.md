@@ -43,7 +43,9 @@ description: "Report provider usage, quotas, remaining capacity and reset times;
    `🎯 Just right`, and under 90% is `📈 Extra`. A window already at 0%
    remaining is `📉 Run out`. A window with 0% used is `📈 Extra`. Use an em dash
    when usage is unavailable, or when the window length or reset is unknown and
-   usage is above 0%. Early in a window the projection is noisy; say so in one
+   usage is above 0%. Antigravity exposes no window length: when it has a reset,
+   assume a 7-day window, mark its forecast with an asterisk, and say after the
+   table that the window is assumed. Early in a window the projection is noisy; say so in one
    sentence after the table when a row's window is under 20% elapsed. State the
    thresholds once after the table.
 6. Normalize every reset to Pacific time. Format dates as `Sept 14 (in 7 days)`.
