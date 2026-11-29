@@ -43,6 +43,9 @@ completion must never be bypassed.
 
 Use the existing task record for concise ownership, decisions and evidence; do
 not invent a coordination ledger, mandatory inbox or duplicate worksheet.
+For temporary project-wide notices (such as freezes), use an expiring
+`jamsession inbox --broadcast <project> write <sender> --expires <spec> "<note>"`
+instead of messaging sleeping sessions, and `end <id>` early if lifted.
 Resolve reversible in-scope decisions using the task's rules. Escalate actual
 missing authority or consequential unresolved choices, not effort alone.
 

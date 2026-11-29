@@ -189,6 +189,43 @@ run_command env HOME="$INBOX_HOME" JAMSESSION_CWD=/ "$ROOT/jamsession" inbox "$O
 check "inbox works from any directory, project or not" test "$status" -eq 0
 check "inbox read from anywhere sees the same notes" contains "$stdout_file" 'not yet three days old'
 
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox "$OTHER" write source --expires 2020-01-01T00:00:00Z 'already past'
+check "inbox rejects a past --expires timestamp" test "$status" -eq 2
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox "$OTHER" write source --expires 6h 'soon expired note'
+check "inbox accepts --expires duration on direct notes" test "$status" -eq 0
+exp_direct="$(cat "$stdout_file")"
+check "direct note with --expires records an Expires header" contains "$exp_direct" 'Expires: '
+python3 - "$exp_direct" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text("\n".join("Expires: 2020-01-01T00:00:00Z" if l.startswith("Expires:") else l for l in p.read_text().splitlines()) + "\n")
+PY
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox "$OTHER" read
+check "inbox read succeeds when only expired notes exist" test "$status" -eq 0
+check "inbox read silently skips expired notes" test ! -s "$stdout_file"
+check "inbox cleanup removes expired notes" test ! -e "$exp_direct"
+
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast "$INBOX_PROJECT" write archie --expires 12h 'freeze in effect'
+check "broadcast write succeeds with --expires" test "$status" -eq 0
+BCAST_ID="$(cat "$stdout_file")"
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast "$INBOX_PROJECT" list
+check "broadcast list shows active broadcasts" contains "$stdout_file" "$BCAST_ID"
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox "$MANAGER" read
+check "inbox read delivers active project broadcasts" contains "$stdout_file" 'freeze in effect'
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox "$MANAGER" read
+check "inbox read delivers a broadcast only once per session" test ! -s "$stdout_file"
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast "$INBOX_PROJECT" end "$BCAST_ID"
+check "broadcast end succeeds" test "$status" -eq 0
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast "$INBOX_PROJECT" list
+check "ended broadcast no longer lists" test ! -s "$stdout_file"
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast ../escape write archie --expires 1h 'bad'
+check "broadcast rejects unsafe project paths" test "$status" -eq 2
+rm -f "$INBOX_LINK_HOME/.agents/jamsession/inbox/archive"
+ln -s "$TEMP_ROOT/outside-inbox" "$INBOX_LINK_HOME/.agents/jamsession/inbox/broadcasts"
+run_command env HOME="$INBOX_LINK_HOME" "$ROOT/jamsession" inbox --broadcast demo list
+check "inbox refuses a symlink broadcasts directory" test "$status" -eq 2
+
 run_command "$ROOT/jamsession" adapters
 check "bundled providers are discovered" contains "$stdout_file" codex
 check "adapter helper is not exposed as a provider" sh -c "! grep -Fq _jamsession '$stdout_file'"

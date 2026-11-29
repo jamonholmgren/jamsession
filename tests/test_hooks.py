@@ -189,6 +189,121 @@ class HookHarness(unittest.TestCase):
             result = self.run_cli(command=command, cwd=self.project, stdin=stdin)
             self.assertEqual((result.returncode, result.stdout), (0, ""))
 
+    def test_expired_direct_note_is_silently_skipped_and_deleted(self):
+        self.use_cli_on_path()
+        res = self.run_cli("inbox", SESSION, "write", "tester", "--expires", "30m", "stale warning")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        note_path = Path(res.stdout.strip())
+        self.assertTrue(note_path.is_file())
+        # Push the Expires header into the past so the test is deterministic and instant.
+        text = note_path.read_text()
+        lines = ["Expires: 2020-01-01T00:00:00Z" if l.startswith("Expires:") else l for l in text.splitlines()]
+        note_path.write_text("\n".join(lines) + "\n")
+        self.assertEqual(self.hook(SESSION), "")
+        self.assertFalse(note_path.exists())
+        self.assertEqual(list((self.home / ".agents" / "jamsession" / "inbox" / "archive").glob("*.txt"))
+                         if (self.home / ".agents" / "jamsession" / "inbox" / "archive").is_dir() else [], [])
+
+    def test_broadcast_delivers_once_per_session_including_late_sessions_and_other_workfolders(self):
+        # Create a real repo, a linked worktree, and an independent clone sharing the same origin.
+        bare = self.root / "remotes" / "GunshipOrigins.git"
+        bare.parent.mkdir(parents=True)
+        subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+        main_wt = self.root / "GunshipOrigins"
+        subprocess.run(["git", "clone", str(bare), str(main_wt)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(main_wt), "config", "user.email", "t@example.com"], check=True)
+        subprocess.run(["git", "-C", str(main_wt), "config", "user.name", "Test"], check=True)
+        (main_wt / "README").write_text("hi\n")
+        subprocess.run(["git", "-C", str(main_wt), "add", "README"], check=True)
+        subprocess.run(["git", "-C", str(main_wt), "commit", "-m", "init"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(main_wt), "push", "-u", "origin", "HEAD"], check=True, capture_output=True)
+
+        agent_wt = self.root / "GunshipOrigins-Agent2"
+        subprocess.run(["git", "-C", str(main_wt), "worktree", "add", "--detach", str(agent_wt)],
+                       check=True, capture_output=True)
+        autobot_clone = self.root / "GunshipOrigins-Autobot"
+        subprocess.run(["git", "clone", str(bare), str(autobot_clone)], check=True, capture_output=True)
+        other_repo = self.root / "OtherProject"
+        (other_repo / ".git").mkdir(parents=True)
+
+        # Write broadcast once using project name (mixed case).
+        wr = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie",
+                          "--expires", "12h", "Release freeze on main")
+        self.assertEqual(wr.returncode, 0, wr.stderr)
+        bid = wr.stdout.strip()
+        self.assertTrue(bid)
+
+        # Stored once (no per-session fan-out at write time).
+        bdir = self.home / ".agents" / "jamsession" / "inbox" / "broadcasts" / "gunshiporigins"
+        self.assertEqual(sorted(p.name for p in bdir.glob("*.txt")), [f"{bid}.txt"])
+        self.assertFalse((bdir / f"{bid}.seen").exists())
+
+        # Session 1 in Agent2 worktree gets it once, not twice.
+        s1 = "aaaaaaaa-1111-4111-8111-000000000001"
+        self.assertIn("Release freeze on main", self.hook(s1, cwd=str(agent_wt)))
+        self.assertEqual(self.hook(s1, cwd=str(agent_wt)), "")
+        # Same session moving to main checkout still does not get it again.
+        self.assertEqual(self.hook(s1, cwd=str(main_wt)), "")
+
+        # Session 2 started later in independent clone gets it once.
+        s2 = "aaaaaaaa-1111-4111-8111-000000000002"
+        self.assertIn("Release freeze on main", self.hook(s2, cwd=str(autobot_clone)))
+        self.assertEqual(self.hook(s2, cwd=str(autobot_clone)), "")
+
+        # Session in an unrelated project does not receive it.
+        s_other = "aaaaaaaa-1111-4111-8111-000000000099"
+        self.assertEqual(self.hook(s_other, cwd=str(other_repo)), "")
+
+        # List shows the active broadcast (and accepts a checkout path too).
+        ls = self.run_cli("inbox", "--broadcast", str(agent_wt), "list")
+        self.assertEqual(ls.returncode, 0, ls.stderr)
+        self.assertIn(bid, ls.stdout)
+        self.assertIn("Release freeze on main", ls.stdout)
+
+        # Ending the broadcast removes the file and its delivery markers, stopping later delivery.
+        end = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "end", bid)
+        self.assertEqual(end.returncode, 0, end.stderr)
+        self.assertFalse((bdir / f"{bid}.txt").exists())
+        self.assertFalse((bdir / f"{bid}.seen").exists())
+        s3 = "aaaaaaaa-1111-4111-8111-000000000003"
+        self.assertEqual(self.hook(s3, cwd=str(agent_wt)), "")
+
+    def test_expired_broadcast_is_not_delivered_and_cleanup_removes_markers(self):
+        wr = self.run_cli("inbox", "--broadcast", str(self.project), "write", "archie",
+                          "--expires", "2h", "Temporary pause")
+        self.assertEqual(wr.returncode, 0, wr.stderr)
+        bid = wr.stdout.strip()
+        bdir = self.home / ".agents" / "jamsession" / "inbox" / "broadcasts" / "recipient"
+        bfile = bdir / f"{bid}.txt"
+
+        # Session 1 receives it while active, creating a delivery marker.
+        self.assertIn("Temporary pause", self.hook(SESSION))
+        self.assertTrue((bdir / f"{bid}.seen" / SESSION).is_file())
+
+        # Expire the broadcast; a new session must not receive it, and cleanup deletes file + markers.
+        lines = ["Expires: 2020-01-01T00:00:00Z" if l.startswith("Expires:") else l
+                 for l in bfile.read_text().splitlines()]
+        bfile.write_text("\n".join(lines) + "\n")
+        s_late = "bbbbbbbb-2222-4222-8222-000000000002"
+        self.assertEqual(self.hook(s_late), "")
+        self.assertFalse(bfile.exists())
+        self.assertFalse((bdir / f"{bid}.seen").exists())
+
+    def test_broadcast_requires_expiry_and_enforces_cap(self):
+        no_exp = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "missing expiry")
+        self.assertEqual(no_exp.returncode, 2)
+        too_long = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "--expires", "8d", "too long")
+        self.assertEqual(too_long.returncode, 2)
+        past = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie",
+                            "--expires", "2020-01-01T00:00:00Z", "already past")
+        self.assertEqual(past.returncode, 2)
+        max_ok = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "--expires", "7d", "max ok")
+        self.assertEqual(max_ok.returncode, 0, max_ok.stderr)
+        from datetime import datetime, timedelta, timezone
+        iso_future = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iso_ok = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "--expires", iso_future, "iso ok")
+        self.assertEqual(iso_ok.returncode, 0, iso_ok.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

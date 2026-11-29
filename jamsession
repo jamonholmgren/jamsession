@@ -48,7 +48,8 @@ Usage:
   jamsession steer [--worksheet <path>] <provider[:account]> <session> <text>
   jamsession recall <provider> <session> [query] [options]
   jamsession recall --worksheet <path> [query] [options]
-  jamsession inbox <recipient-id> <read|write <sender-id> <note>>
+  jamsession inbox <recipient-id> <read|write <sender-id> [--expires <spec>] <note>>
+  jamsession inbox --broadcast <project> <write <sender-id> --expires <spec> <note>|list|end <id>>
   jamsession hooks <install|check> [project]
   jamsession watch <file> <text> [<provider> <session>] [--timeout <seconds>]
   jamsession list <provider> [count]
@@ -692,10 +693,26 @@ recall_helper() {
   die "recall helper is not installed; run jamsession update"
 }
 
+resolve_script_dir() {
+  local src="${BASH_SOURCE[0]}" dir
+  while [ -L "$src" ]; do
+    dir="$(cd -P "$(dirname "$src")" && pwd)" || return 1
+    src="$(readlink "$src")" || return 1
+    case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
 hooks_helper() {
-  local candidate
+  local candidate real_dir=""
+  if [ -n "${JAMSESSION_HOOKS_HELPER:-}" ] && [ -f "$JAMSESSION_HOOKS_HELPER" ]; then
+    printf '%s\n' "$JAMSESSION_HOOKS_HELPER"
+    return 0
+  fi
+  real_dir="$(resolve_script_dir 2>/dev/null || true)"
   for candidate in "$JAMSESSION_HOME/bin/jamsession_hooks.py" "$JAMSESSION_HOME/usage/jamsession_hooks.py" \
-    "$SCRIPT_DIR/jamsession_hooks.py" "$SCRIPT_DIR/usage/jamsession_hooks.py"; do
+    "$SCRIPT_DIR/jamsession_hooks.py" "$SCRIPT_DIR/usage/jamsession_hooks.py" \
+    ${real_dir:+"$real_dir/jamsession_hooks.py" "$real_dir/usage/jamsession_hooks.py"}; do
     [ -f "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
   done
   die "hooks helper is not installed; run jamsession update"
@@ -1039,6 +1056,10 @@ inbox_note_file() {
 
 inbox_cleanup() (
   local root="$1" file
+  if command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    "${JAMSESSION_PYTHON_BIN:-python3}" "$(hooks_helper)" inbox-cleanup "$root"
+    return $?
+  fi
   set -o pipefail
   find "$root" "$root/archive" -maxdepth 1 -type f -name 'agent-note-*.txt' -mmin +4320 -print0 |
     while IFS= read -r -d '' file; do
@@ -1049,33 +1070,81 @@ inbox_cleanup() (
 )
 
 inbox_command() {
-  [ $# -ge 2 ] || die "inbox needs <recipient-id> read or <recipient-id> write <sender-id> <note>"
-  local recipient="$1" operation="$2" root file archived user_home found=""
-  local id_pattern='^[a-zA-Z0-9][a-zA-Z0-9_-]*$'
-  [[ "$recipient" =~ $id_pattern ]] || die "inbox ID must contain only letters, numbers, underscores and hyphens"
-  case "$operation" in
-    read) [ $# -eq 2 ] || die "inbox read takes only the recipient ID" ;;
-    write)
-      [ $# -eq 4 ] || die "inbox write needs <recipient-id> write <sender-id> <note>"
-      [[ "$3" =~ $id_pattern ]] || die "inbox sender ID must contain only letters, numbers, underscores and hyphens"
-      [ -n "$4" ] || die "inbox note must not be empty"
-      ;;
-    *) die "inbox action must be read or write" ;;
-  esac
+  [ $# -ge 2 ] || die "inbox needs <recipient-id> read, <recipient-id> write <sender-id> [--expires <spec>] <note>, or --broadcast <project> <write|list|end> ..."
+  local user_home root file archived found=""
   [ -d "$HOME" ] || die "inbox needs a home directory: $HOME"
   user_home="$(cd -- "$HOME" && pwd -P)" || return 1
   # One inbox per user, independent of project or checkout.
   root="$user_home/.agents/jamsession/inbox"
-  for file in "$user_home/.agents" "$user_home/.agents/jamsession" "$root" "$root/archive"; do
+  for file in "$user_home/.agents" "$user_home/.agents/jamsession" "$root" "$root/archive" "$root/broadcasts"; do
     [ ! -L "$file" ] || die "inbox refuses symlink directory: $file"
     [ ! -e "$file" ] || [ -d "$file" ] || die "inbox path is not a directory: $file"
   done
+  if [ "$1" = "--broadcast" ]; then
+    shift
+    command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1 || die "inbox --broadcast needs python3"
+    "${JAMSESSION_PYTHON_BIN:-python3}" "$(hooks_helper)" broadcast "$@"
+    return $?
+  fi
+  local expires_spec="" expires_iso="" no_broadcasts=0 end_opts=0
+  local -a positional=()
+  while [ $# -gt 0 ]; do
+    if [ "$end_opts" -eq 0 ]; then
+      case "$1" in
+        --)
+          end_opts=1
+          shift
+          continue
+          ;;
+        --expires)
+          [ $# -ge 2 ] || die "inbox --expires needs a duration or ISO timestamp"
+          [ -z "$expires_spec" ] || die "inbox accepts only one --expires option"
+          expires_spec="$2"
+          shift 2
+          continue
+          ;;
+        --expires=*)
+          [ -z "$expires_spec" ] || die "inbox accepts only one --expires option"
+          expires_spec="${1#--expires=}"
+          shift
+          continue
+          ;;
+        --no-broadcasts)
+          no_broadcasts=1
+          shift
+          continue
+          ;;
+      esac
+    fi
+    positional+=("$1")
+    shift
+  done
+  [ "${#positional[@]}" -ge 2 ] || die "inbox needs <recipient-id> read or <recipient-id> write <sender-id> [--expires <spec>] <note>"
+  local recipient="${positional[0]}" operation="${positional[1]}" sender="" note=""
+  local id_pattern='^[a-zA-Z0-9][a-zA-Z0-9_-]*$'
+  [[ "$recipient" =~ $id_pattern ]] || die "inbox ID must contain only letters, numbers, underscores and hyphens"
+  case "$operation" in
+    read)
+      [ "${#positional[@]}" -eq 2 ] || die "inbox read takes only the recipient ID"
+      [ -z "$expires_spec" ] || die "inbox read does not accept --expires"
+      ;;
+    write)
+      [ "$no_broadcasts" -eq 0 ] || die "inbox write does not accept --no-broadcasts"
+      [ "${#positional[@]}" -eq 4 ] || die "inbox write needs <recipient-id> write <sender-id> [--expires <spec>] <note>"
+      sender="${positional[2]}"
+      note="${positional[3]}"
+      [[ "$sender" =~ $id_pattern ]] || die "inbox sender ID must contain only letters, numbers, underscores and hyphens"
+      [ -n "$note" ] || die "inbox note must not be empty"
+      ;;
+    *) die "inbox action must be read or write" ;;
+  esac
   if [ "$operation" = write ]; then
     command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1 || die "inbox write needs python3 to look up the recipient"
+    if [ -n "$expires_spec" ]; then
+      expires_iso="$("${JAMSESSION_PYTHON_BIN:-python3}" "$(hooks_helper)" parse-expiry "$expires_spec")" || return $?
+    fi
     found="$("${JAMSESSION_PYTHON_BIN:-python3}" "$(hooks_helper)" known "$recipient")" ||
       die "inbox recipient '$recipient' is not a session ID recorded by Claude, Codex, Grok or Devin on this machine; nothing was queued. Address notes to the recipient's exact session ID (ask that session for it), not a role or label."
-  fi
-  if [ "$operation" = write ]; then
     (
       umask 077
       mkdir -p -- "$root" || exit 1
@@ -1084,7 +1153,11 @@ inbox_command() {
       trap 'exit 130' HUP INT TERM
       stamp="$(date -u +%Y%m%dT%H%M%SZ)" || exit 1
       file="$root/agent-note-$recipient-$stamp-${temporary##*-}.txt"
-      printf 'From: %s\nTo: %s\nSent: %s\n\n%s\n' "$3" "$recipient" "$stamp" "$4" >"$temporary" || exit 1
+      if [ -n "$expires_iso" ]; then
+        printf 'From: %s\nTo: %s\nSent: %s\nExpires: %s\n\n%s\n' "$sender" "$recipient" "$stamp" "$expires_iso" "$note" >"$temporary" || exit 1
+      else
+        printf 'From: %s\nTo: %s\nSent: %s\n\n%s\n' "$sender" "$recipient" "$stamp" "$note" >"$temporary" || exit 1
+      fi
       mv -n -- "$temporary" "$file" || exit 1
       [ ! -e "$temporary" ] || { printf 'inbox note collision\n' >&2; exit 1; }
       printf '%s\n' "$file"
@@ -1093,6 +1166,7 @@ inbox_command() {
     return 0
   fi
   [ -d "$root" ] || return 0
+  inbox_cleanup "$root" || return 1
   mkdir -p -- "$root/archive" || return 1
   for file in "$root"/agent-note-*.txt; do
     inbox_note_file "$file" || continue
@@ -1103,7 +1177,9 @@ inbox_command() {
     cat -- "$file" && mv -n -- "$file" "$archived" || return 1
     [ ! -e "$file" ] || die "inbox archive collision: $archived"
   done
-  inbox_cleanup "$root"
+  if [ "$no_broadcasts" -eq 0 ] && [ -d "$root/broadcasts" ] && command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    "${JAMSESSION_PYTHON_BIN:-python3}" "$(hooks_helper)" broadcast-deliver "$recipient" "${JAMSESSION_CWD:-$PWD}" || return 1
+  fi
 }
 
 help_topic() {
@@ -1323,28 +1399,29 @@ EOF
       ;;
     inbox)
       cat <<'EOF'
-Usage: jamsession inbox <recipient-id> write <sender-id> <note>
+Usage: jamsession inbox <recipient-id> write <sender-id> [--expires <spec>] <note>
        jamsession inbox <recipient-id> read
+       jamsession inbox --broadcast <project> write <sender-id> --expires <spec> <note>
+       jamsession inbox --broadcast [<project>] list
+       jamsession inbox --broadcast <project> end <id>
 
 Low-priority asynchronous notes only; no provider is invoked or session woken.
-A project that runs `jamsession hooks install` delivers notes to running
-Claude, Grok and Devin sessions after each tool call; `message` uses this.
-The recipient must be an exact session ID that Claude, Codex, Grok or Devin
-has recorded on this machine. Roles and labels are refused and nothing is
-queued; ask the recipient for its own session ID. A Claude Desktop fork has
-its own ID even though its transcript begins with the parent's history.
-Every note includes its sender, recipient and UTC timestamp. Sender IDs may be
-any label of letters, numbers, underscores and hyphens; notes are literal text.
+A project that runs `jamsession hooks install` delivers notes and active project
+broadcasts to running Claude, Grok and Devin sessions after each tool call.
+Direct recipients must be exact session IDs recorded on this machine; labels are
+refused. `--expires` accepts durations (30m, 6h, 2d) or an ISO timestamp; direct
+notes default to 3 days and broadcasts require `--expires` (max 7d). Expired
+notes and broadcasts are silently skipped and deleted with their markers.
 
-Storage: ~/.agents/jamsession/inbox/, one per user for every project.
-Writes publish unique immutable agent-note-<id>-<timestamp>-<unique>.txt files.
-Read prints only that recipient's notes, then moves each to archive/ after cat
-succeeds. It also permanently deletes recognized notes older than three days
-from inbox and archive, including other recipients' expired notes. Unrelated
-files and symlinks are left alone; symlink inbox directories are refused.
-One coordinator must serialize reads; writers may run concurrently.
-Read at scheduled checkpoints, not continuously. Use message for blockers,
-urgent risks and terminal handoffs; retain durable decisions in the worksheet.
+Broadcasts are stored once per project (git origin repo name, common dir, or
+project folder, case-insensitive; all checkouts of a repo match) and delivered
+once per session ID, including sessions started later. Pass a project name or a
+checkout path. `end <id>` removes a broadcast and its delivery markers early.
+
+Storage: ~/.agents/jamsession/inbox/ (direct notes, archive/, broadcasts/).
+Unrelated files and symlinks are left alone; symlink directories are refused.
+Use message for blockers, urgent risks and terminal handoffs; keep durable
+decisions in the worksheet.
 EOF
       ;;
     message|steer)
