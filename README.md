@@ -150,13 +150,13 @@ To send an asynchronous note, or contact your own live session:
 jamsession message codex SESSION_ID "Which checkout can I use? Reply to ..."
 ```
 
-Codex and Muse support asynchronous messages. Claude, Grok, Devin, Antigravity
-and headless Codex (`codex exec`) get an inbox note the running session reads
-mid-run; `jamsession hooks install <project>` wires `.claude/settings.json` plus
-user-level Grok, Antigravity (`~/.gemini/config/hooks.json`) and Codex
-(`~/.codex/hooks.json`) hooks, and `message` refuses when unwired. Include your return provider and
-session ID so the other agent can message back, or agree on a reply-file path.
-Other bundled providers can resume once if you append
+Codex and Muse support native asynchronous messages. Claude, Grok, Devin,
+Antigravity, Cursor, Copilot, headless Codex (`codex exec`) and headless Muse
+(`muse exec`) get an inbox note read mid-run; `jamsession hooks install <project>`
+wires `.claude/settings.json` plus user-level Grok, Antigravity, Codex, Cursor,
+Muse and Copilot hooks, and `message` refuses when unwired. Include your return
+provider and session ID so the other agent can message back, or agree on a
+reply-file path. Any of them can resume once if you append
 `--resume-with <model> <effort> <read|edit>` and the session's owning process has
 exited. Native send errors never fall back to resume. See `jamsession help message`.
 

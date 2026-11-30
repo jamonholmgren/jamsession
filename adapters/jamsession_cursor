@@ -14,9 +14,11 @@ jamsession_cursor
 Run:    jamsession_cursor run <new|session> <model> <effort> <read|edit> <prompt>
 Other:  jamsession_cursor <list|which|models|message|usage|status|doctor|help>
 
-Message: message <session> <text> --resume-with <model> <effort> <read|edit>
-resumes once, not queued. Stop the owning process first; ownership cannot be
-verified. See `jamsession help message` and `jamsession help watch`.
+Message: message <session> <text> leaves an inbox note the running session reads
+after its next tool call (needs `jamsession hooks install`).
+--resume-with <model> <effort> <read|edit> instead resumes once, not queued.
+Stop the owning process first; ownership cannot be verified. See
+`jamsession help message` and `jamsession help watch`.
 
 Cursor read mode uses ask mode. Edit mode uses --force and --trust so the
 non-interactive session cannot stall at an approval prompt. Explicit effort is
@@ -185,7 +187,11 @@ run_agent() {
 }
 
 case "${1:-help}" in
-  message) shift; jamsession_validate_message "$@"; jamsession_resume_message ;;
+  message)
+    shift; jamsession_validate_message "$@"
+    [ "$JAMSESSION_MESSAGE_RESUME" -eq 1 ] || jamsession_inbox_message
+    jamsession_resume_message
+    ;;
   run) shift; run_agent "$@" ;;
   which) shift; which_transcript "$@" ;;
   models) jamsession_require_binary; "$JAMSESSION_PROVIDER_BIN" --list-models ;;

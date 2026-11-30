@@ -29,7 +29,9 @@ class HookHarness(unittest.TestCase):
         transcripts.mkdir(parents=True)
         (transcripts / f"{SESSION}.jsonl").write_text(json.dumps({"type": "user", "cwd": str(self.project / "sub")}) + "\n")
         (self.project / "sub").mkdir()
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("JAMSESSION_", "CLAUDE_"))}
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("JAMSESSION_", "CLAUDE_", "COPILOT_", "CURSOR_"))
+                    and k not in ("CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")}
         self.env.update(HOME=str(self.home), JAMSESSION_CONFIG=str(self.root / "none.conf"),
                         JAMSESSION_ACCOUNTS=str(self.root / "none.toml"),
                         JAMSESSION_SESSION_ACCOUNTS=str(self.root / "none.json"))
@@ -426,6 +428,211 @@ for line in sys.stdin:
         (codex_home / "config.toml").write_text("")
         untrusted = self.run_cli(command=["python3", HELPER, "deliver", "--if-exec", "codex", codex_session, "hi"])
         self.assertEqual(untrusted.returncode, 3)
+
+    def test_grok_agent_host_install_deliver_and_post_tool_use(self):
+        grok_session = "44444444-5555-4666-8777-888888888888"
+        ah_dir = self.home / ".grok" / "agent-host" / "sessions" / grok_session
+        ah_dir.mkdir(parents=True)
+        (ah_dir / "meta.json").write_text(json.dumps({
+            "sessionId": grok_session,
+            "workspacePaths": [str(self.project)],
+        }) + "\n")
+
+        # Unwired Grok hook is refused.
+        refused = self.run_cli("message", "grok", grok_session, "hello")
+        self.assertEqual(refused.returncode, 3)
+        self.assertEqual(self.notes(), [])
+
+        # Install wires ~/.grok/hooks/jamsession-inbox.json and message delivers.
+        self.assertEqual(self.run_cli("hooks", "install", str(self.project)).returncode, 0)
+        sent = self.run_cli("message", "grok", grok_session, "codeword FALCON-GROK")
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertEqual(len(self.notes()), 1)
+
+        self.use_cli_on_path()
+        transcript = (self.home / ".grok" / "agent-host" / "projects" / "p"
+                      / "agent-transcripts" / grok_session / f"{grok_session}.jsonl")
+        got = self.hook(grok_session, transcript)
+        self.assertIn("FALCON-GROK", got)
+        self.assertEqual(self.notes(), [])
+
+    def test_cursor_install_deliver_and_post_tool_use_additional_context(self):
+        cursor_session = "55555555-6666-4777-8888-999999999999"
+        chat_dir = self.home / ".cursor" / "chats" / "abcd1234" / cursor_session
+        chat_dir.mkdir(parents=True)
+        (chat_dir / "store.db").write_bytes(b"")
+
+        # Unwired Cursor hook is refused.
+        refused = self.run_cli("message", "cursor", cursor_session, "hello")
+        self.assertEqual(refused.returncode, 3)
+        self.assertEqual(self.notes(), [])
+
+        # Merge into existing ~/.cursor/hooks.json idempotently.
+        cursor_hooks = self.home / ".cursor" / "hooks.json"
+        cursor_hooks.write_text(json.dumps({
+            "version": 1,
+            "hooks": {"stop": [{"command": "true"}], "postToolUse": [{"command": "true"}]},
+        }) + "\n")
+        for _ in range(2):
+            res = self.run_cli("hooks", "install", str(self.project))
+            self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(cursor_hooks.read_text())
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(len(data["hooks"]["stop"]), 1)
+        self.assertEqual(len(data["hooks"]["postToolUse"]), 2)
+        self.assertIn("jamsession_hooks.py", data["hooks"]["postToolUse"][1]["command"])
+
+        # Direct message + broadcast delivered via Cursor postToolUse additional_context.
+        sent = self.run_cli("message", "cursor", cursor_session, "codeword HAWK-CURSOR")
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        bcast = self.run_cli("inbox", "--broadcast", str(self.project), "write", "archie", "--expires", "2h", "cursor notice")
+        self.assertEqual(bcast.returncode, 0, bcast.stderr)
+
+        self.use_cli_on_path()
+        payload = {
+            "conversation_id": cursor_session,
+            "session_id": cursor_session,
+            "hook_event_name": "postToolUse",
+            "workspace_roots": [str(self.project)],
+            "cursor_version": "2026.11.22",
+        }
+        got = self.run_cli(command=["python3", HELPER, "run"], cwd=self.sender, stdin=json.dumps(payload))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        out = json.loads(got.stdout)
+        self.assertNotIn("hookSpecificOutput", out)
+        self.assertIn("HAWK-CURSOR", out["additional_context"])
+        self.assertIn("cursor notice", out["additional_context"])
+        self.assertEqual(self.notes(), [])
+
+        # Silent when no notes remain.
+        empty = self.run_cli(command=["python3", HELPER, "run"], cwd=self.sender, stdin=json.dumps(payload))
+        self.assertEqual((empty.returncode, empty.stdout), (0, ""))
+
+    def test_muse_install_exec_fallback_and_post_tool_use(self):
+        muse_session = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+        log_dir = self.home / ".local" / "share" / "muse" / "sessions" / "2026" / "11" / "30" / muse_session
+        log_dir.mkdir(parents=True)
+        (log_dir / "session.jsonl").write_text("{}\n")
+
+        # Existing ~/.config/muse/settings.json is preserved when merging PostToolUse.
+        muse_settings = self.home / ".config" / "muse" / "settings.json"
+        muse_settings.parent.mkdir(parents=True)
+        muse_settings.write_text(json.dumps({"schema_version": 1, "provider": "meta"}) + "\n")
+
+        # Fake muse binary returning target_surface_excluded for exec, target_not_found for closed.
+        fake_muse = self.root / "fake-muse"
+        fake_muse.write_text("""#!/usr/bin/env python3
+import json, os, sys
+mode = os.environ.get("FAKE_MUSE_MODE", "excluded")
+if mode == "excluded":
+    print(json.dumps({"schema_version": 1, "status": "unavailable", "error_code": "target_surface_excluded", "receipts": []}))
+    sys.exit(1)
+print(json.dumps({"schema_version": 1, "status": "target_gone", "error_code": "target_not_found", "receipts": []}))
+sys.exit(1)
+""")
+        fake_muse.chmod(0o755)
+        self.env["JAMSESSION_MUSE_BIN"] = str(fake_muse)
+
+        # Unwired Muse hook refuses fallback on target_surface_excluded.
+        self.env["FAKE_MUSE_MODE"] = "excluded"
+        refused = self.run_cli("message", "muse", muse_session, "hello")
+        self.assertEqual(refused.returncode, 3)
+        self.assertEqual(self.notes(), [])
+
+        # Install merges PostToolUse into ~/.config/muse/settings.json idempotently.
+        for _ in range(2):
+            res = self.run_cli("hooks", "install", str(self.project))
+            self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(muse_settings.read_text())
+        self.assertEqual(data["provider"], "meta")
+        self.assertEqual(len(data["hooks"]["PostToolUse"]), 1)
+
+        # Closed session (target_not_found) errors without writing an inbox note.
+        self.env["FAKE_MUSE_MODE"] = "gone"
+        gone = self.run_cli("message", "muse", muse_session, "hello")
+        self.assertEqual(gone.returncode, 1)
+        self.assertIn("target_not_found", gone.stdout)
+        self.assertEqual(self.notes(), [])
+
+        # Live headless muse exec (target_surface_excluded) falls back to inbox hook.
+        self.env["FAKE_MUSE_MODE"] = "excluded"
+        sent = self.run_cli("message", "muse", muse_session, "codeword OSPREY-MUSE")
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertEqual(len(self.notes()), 1)
+
+        self.use_cli_on_path()
+        got = self.hook(muse_session)
+        self.assertIn("OSPREY-MUSE", got)
+        self.assertEqual(self.notes(), [])
+
+    def test_copilot_install_deliver_and_post_tool_use_additional_context(self):
+        copilot_session = "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+        state_dir = self.home / ".copilot" / "session-state" / copilot_session
+        state_dir.mkdir(parents=True)
+        (state_dir / "events.jsonl").write_text("{}\n")
+
+        # Unwired Copilot hook is refused.
+        refused = self.run_cli("message", "copilot", copilot_session, "hello")
+        self.assertEqual(refused.returncode, 3)
+        self.assertEqual(self.notes(), [])
+
+        # Install writes ~/.copilot/hooks/jamsession-inbox.json idempotently.
+        for _ in range(2):
+            res = self.run_cli("hooks", "install", str(self.project))
+            self.assertEqual(res.returncode, 0, res.stderr)
+        cp_hook = self.home / ".copilot" / "hooks" / "jamsession-inbox.json"
+        self.assertTrue(cp_hook.is_file())
+        data = json.loads(cp_hook.read_text())
+        self.assertEqual(data["version"], 1)
+        self.assertIn("jamsession_hooks.py", data["hooks"]["postToolUse"][0]["bash"])
+
+        sent = self.run_cli("message", "copilot", copilot_session, "codeword KESTREL-CP")
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.use_cli_on_path()
+
+        # Subagent call (camelCase agentId) leaves note for the parent.
+        sub_payload = {
+            "sessionId": copilot_session,
+            "agentId": "sub-1",
+            "cwd": str(self.project),
+            "toolName": "bash",
+            "toolResult": {"resultType": "success"},
+        }
+        sub = self.run_cli(command=["python3", HELPER, "run"], cwd=self.project, stdin=json.dumps(sub_payload))
+        self.assertEqual((sub.returncode, sub.stdout), (0, ""))
+        self.assertEqual(len(self.notes()), 1)
+
+        # Native Copilot postToolUse payload returns top-level additionalContext.
+        cp_payload = {
+            "sessionId": copilot_session,
+            "cwd": str(self.project),
+            "toolName": "bash",
+            "toolResult": {"resultType": "success"},
+        }
+        got = self.run_cli(command=["python3", HELPER, "run"], cwd=self.project, stdin=json.dumps(cp_payload))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        out = json.loads(got.stdout)
+        self.assertNotIn("hookSpecificOutput", out)
+        self.assertIn("KESTREL-CP", out["additionalContext"])
+        self.assertEqual(self.notes(), [])
+
+        # Copilot running a repo's .claude/settings.json PostToolUse also gets top-level additionalContext.
+        self.assertEqual(self.run_cli("message", "copilot", copilot_session, "via claude settings").returncode, 0)
+        claude_shaped = {
+            "hook_event_name": "PostToolUse",
+            "session_id": copilot_session,
+            "cwd": str(self.project),
+            "tool_name": "Bash",
+            "tool_result": {"result_type": "success"},
+        }
+        cp_env = dict(self.env, COPILOT_HOOK_DIR=str(self.project / ".claude"))
+        got2 = subprocess.run(["python3", HELPER, "run"], cwd=self.project, env=cp_env,
+                              input=json.dumps(claude_shaped), capture_output=True, text=True, timeout=30)
+        self.assertEqual(got2.returncode, 0, got2.stderr)
+        out2 = json.loads(got2.stdout)
+        self.assertNotIn("hookSpecificOutput", out2)
+        self.assertIn("via claude settings", out2["additionalContext"])
+        self.assertEqual(self.notes(), [])
 
 
 if __name__ == "__main__":
