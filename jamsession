@@ -1407,7 +1407,7 @@ Usage: jamsession inbox <recipient-id> write <sender-id> [--expires <spec>] <not
 
 Low-priority asynchronous notes only; no provider is invoked or session woken.
 A project that runs `jamsession hooks install` delivers notes and active project
-broadcasts to running Claude, Grok and Devin sessions after each tool call.
+broadcasts to running Claude, Grok, Devin, Antigravity and Codex sessions mid-run.
 Direct recipients must be exact session IDs recorded on this machine; labels are
 refused. `--expires` accepts durations (30m, 6h, 2d) or an ISO timestamp; direct
 notes default to 3 days and broadcasts require `--expires` (max 7d). Expired
@@ -1451,9 +1451,11 @@ Unloaded sessions restore saved settings first. Policies that cannot be restored
 exactly (such as custom deny rules) fail before sending; use their owning controller.
 Other providers must implement steer themselves; it never means cancel/kill.
 Muse sends with `muse session-message send`.
-Claude, Grok and Devin get an inbox note, read after the session's next tool
-call. It is refused unless the session's project wires the hook in
-.claude/settings.json (`jamsession hooks install <project>`, which merges).
+Claude, Grok, Devin, Antigravity and headless Codex (`codex exec`, when another
+process owns the session) get an inbox note read mid-run. `jamsession hooks
+install <project>` merges `.claude/settings.json` and adds user-level Grok,
+Antigravity (`~/.gemini/config/hooks.json`) and Codex (`~/.codex/hooks.json`)
+hooks; unwired inbox delivery is refused.
 Delivery names the session's own title, and its parent when it is a fork.
 Other bundled providers report unavailable. --resume-with explicitly supplies
 model, effort, and access for one synchronous resume instead. Pass `-` as text

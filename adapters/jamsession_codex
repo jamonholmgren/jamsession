@@ -19,7 +19,9 @@ Run starts/resumes first and waits for a result. Only a confirmed pre-input busy
 or ownership refusal falls back to a queue, once. Queued work keeps the owner's
 settings, not the requested run settings. Read runs refuse this fallback because
 the queue cannot enforce their sandbox. Denials and uncertain sends never retry.
-Message: jamsession_codex message <session> <text> starts idle work; queues only if busy/owned.
+Message: jamsession_codex message <session> <text> starts idle work; when owned by
+headless `codex exec` and wired (`jamsession hooks install`), delivers an inbox
+note on the next tool call; otherwise queues if busy/owned.
 Steer:   jamsession_codex steer <session> <text> redirects active work or starts an idle session.
 Optional --resume-with settings are validated but unused by native delivery.
 Native control needs system Python 3 and starts Codex's own local daemon if needed.
@@ -243,13 +245,27 @@ queue_busy_run() {
   printf 'delivery: run refused as busy/owned; falling back to native delivery\n' >&2
   printf 'warning: queued work keeps the owner\047s model, effort, workspace and permissions; requested run settings do not apply\n' >&2
   if [ "${1:-control}" = cli ]; then
-    native_queue "$JAMSESSION_SESSION" "$JAMSESSION_PROMPT" || busy_status=$?
+    if ! deliver_codex_exec_inbox "$JAMSESSION_SESSION" "$JAMSESSION_PROMPT"; then
+      native_queue "$JAMSESSION_SESSION" "$JAMSESSION_PROMPT" || busy_status=$?
+    fi
   else
     deliver_message message "$JAMSESSION_SESSION" "$JAMSESSION_PROMPT" || busy_status=$?
   fi
   jamsession_session "$JAMSESSION_SESSION"
   session_size "$JAMSESSION_SESSION"
   return "$busy_status"
+}
+
+deliver_codex_exec_inbox() {
+  local helper=""
+  for helper in "${JAMSESSION_HOME:-}/bin/jamsession_hooks.py" "${JAMSESSION_HOME:-}/usage/jamsession_hooks.py" \
+    "$ADAPTER_DIR/../usage/jamsession_hooks.py"; do
+    [ -f "$helper" ] && break
+    helper=""
+  done
+  [ -n "$helper" ] || return 3
+  command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1 || return 3
+  "${JAMSESSION_PYTHON_BIN:-python3}" "$helper" deliver --if-exec codex "$1" "$2"
 }
 
 native_queue() {
@@ -275,8 +291,13 @@ deliver_message() {
   printf '%s' "$JAMSESSION_PROMPT" | "$python_bin" "$ADAPTER_DIR/_jamsession_codex_control.py" \
     "$JAMSESSION_PROVIDER_BIN" "$intent" "$JAMSESSION_MESSAGE_SESSION" || status=$?
   if [ "$status" -eq 4 ]; then
-    # A `codex exec` worker owns its session and cannot be steered; queue
-    # instead and say so, rather than leaving the session unreachable.
+    # A headless `codex exec` worker owns its session and never consumes `codex queue`;
+    # deliver via the user-level inbox hook when wired & trusted, else fall back to queue.
+    if deliver_codex_exec_inbox "$JAMSESSION_MESSAGE_SESSION" "$JAMSESSION_PROMPT"; then
+      [ "$intent" = message ] || \
+        printf 'delivery: steer unavailable: another process owns the session; sent via inbox hook instead (not steered)\n' >&2
+      return 0
+    fi
     [ "$intent" = message ] || \
       printf 'delivery: steer unavailable: another process owns the session; queueing instead (not steered)\n' >&2
     native_queue "$JAMSESSION_MESSAGE_SESSION" "$JAMSESSION_PROMPT"

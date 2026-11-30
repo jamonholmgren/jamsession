@@ -89,9 +89,9 @@ steer also starts idle work. Both keep existing execution settings. A different
 owning process receives messages in its own queue; it cannot be steered through
 an unrelated controller. Muse may not wake an idle session. Acceptance is not
 an answer. Unloaded custom Codex permission policies fail before sending if they
-cannot be restored safely. Claude, Grok and Devin get an inbox note read after
-the session's next tool call, once `jamsession hooks install <project>` has wired
-the hook (it merges settings and refuses otherwise). Any of them can resume once with explicitly appended
+cannot be restored safely. Claude, Grok, Devin, Antigravity and headless Codex
+(`codex exec`) get an inbox note read mid-run, once `jamsession hooks install
+<project>` has wired the hooks (it merges settings and refuses otherwise). Any of them can resume once with explicitly appended
 `--resume-with <model> <effort> <read|edit>`, only after the owning process exits.
 Native delivery errors never trigger resume. Run `jamsession help message`.
 `delivery: queued; execution unconfirmed` means the work may not have started.

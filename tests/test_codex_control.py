@@ -785,6 +785,42 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][:2], ["exec", "resume"])
 
+    def test_foreign_exec_writer_uses_trusted_inbox_hook_instead_of_queue(self):
+        codex_home = Path(self.env["HOME"]) / ".codex"
+        rollout_dir = codex_home / "sessions" / "2026" / "11" / "30"
+        rollout_dir.mkdir(parents=True)
+        rollout = rollout_dir / "rollout-2026-11-30T11-00-00-fixture.jsonl"
+        rollout.write_text(json.dumps({
+            "type": "session_meta",
+            "payload": {"id": "fixture", "cwd": str(self.path), "source": "exec", "originator": "codex_exec"},
+        }) + "\n")
+        hooks_path = (codex_home / "hooks.json").resolve()
+        hooks_path.write_text(json.dumps({
+            "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "python3 jamsession_hooks.py run", "timeout": 30}]}]}
+        }) + "\n")
+        (codex_home / "config.toml").write_text(
+            f'[hooks.state."{hooks_path}:post_tool_use:0:0"]\ntrusted_hash = "sha256:fake"\n'
+        )
+        self.peer.scenario = "busy"
+        result = self.cli("message", "codex", "fixture", "hello exec")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("delivery: inbox note", result.stderr)
+        self.assertFalse((self.path / "cli-calls").exists())
+        inbox = Path(self.env["HOME"]) / ".agents" / "jamsession" / "inbox"
+        notes = sorted(inbox.glob("agent-note-fixture-*.txt"))
+        self.assertEqual(len(notes), 1)
+        self.assertIn("hello exec", notes[0].read_text())
+
+        # A non-exec (desktop) foreign writer still uses codex queue.
+        rollout.write_text(json.dumps({
+            "type": "session_meta",
+            "payload": {"id": "fixture", "cwd": str(self.path), "source": "vscode", "originator": "codex_desktop"},
+        }) + "\n")
+        desktop = self.cli("message", "codex", "fixture", "hello desktop")
+        self.assertEqual(desktop.returncode, 0, desktop.stderr)
+        self.assertEqual(json.loads((self.path / "cli-calls").read_text()),
+                         ["queue", "--thread", "fixture", "--message", "hello desktop"])
+
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--serve":

@@ -304,6 +304,129 @@ class HookHarness(unittest.TestCase):
         iso_ok = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "--expires", iso_future, "iso ok")
         self.assertEqual(iso_ok.returncode, 0, iso_ok.stderr)
 
+    def test_antigravity_install_deliver_and_pre_invocation_inject_steps(self):
+        agy_session = "22222222-3333-4444-8555-666666666666"
+        convs = self.home / ".gemini" / "antigravity-cli" / "conversations"
+        convs.mkdir(parents=True)
+        (convs / f"{agy_session}.db").write_bytes(b"")
+
+        # Refused when user-level agy hook is not wired.
+        unwired = self.run_cli("message", "agy", agy_session, "hello")
+        self.assertEqual(unwired.returncode, 3)
+        self.assertEqual(self.notes(), [])
+
+        # Merge into existing ~/.gemini/config/hooks.json idempotently.
+        agy_hooks = self.home / ".gemini" / "config" / "hooks.json"
+        agy_hooks.parent.mkdir(parents=True)
+        agy_hooks.write_text(json.dumps({"other-hook": {"Stop": [{"type": "command", "command": "true"}]}}) + "\n")
+        for _ in range(2):
+            res = self.run_cli("hooks", "install", str(self.project))
+            self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(agy_hooks.read_text())
+        self.assertIn("other-hook", data)
+        self.assertIn("jamsession-inbox", data)
+        self.assertIn("jamsession_hooks.py", data["jamsession-inbox"]["PreInvocation"][0]["command"])
+
+        # Direct message + broadcast delivered via agy PreInvocation injectSteps; silent when empty.
+        sent = self.run_cli("message", "agy", agy_session, "codeword is FALCON")
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertEqual(len(self.notes()), 1)
+        bcast = self.run_cli("inbox", "--broadcast", str(self.project), "write", "archie", "--expires", "2h", "freeze on main")
+        self.assertEqual(bcast.returncode, 0, bcast.stderr)
+
+        self.use_cli_on_path()
+        agy_payload = {
+            "conversationId": agy_session,
+            "cwd": str(self.project),
+            "workspacePaths": [str(self.project)],
+            "transcriptPath": str(self.home / ".gemini" / "antigravity-cli" / "brain" / agy_session / "transcript_full.jsonl"),
+            "hookEventName": "PreInvocation",
+        }
+        # Wrong transcript path must not steal the note.
+        wrong_payload = dict(agy_payload, transcriptPath=str(self.home / ".gemini" / "antigravity-cli" / "brain" / "other-id" / "transcript_full.jsonl"))
+        wrong = self.run_cli(command=["python3", HELPER, "run"], cwd=self.project, stdin=json.dumps(wrong_payload))
+        self.assertEqual((wrong.returncode, wrong.stdout), (0, ""))
+        self.assertEqual(len(self.notes()), 1)
+
+        # Matching PreInvocation returns injectSteps.systemMessage.systemMessage with both notes.
+        got = self.run_cli(command=["python3", HELPER, "run"], cwd=self.project, stdin=json.dumps(agy_payload))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        out = json.loads(got.stdout)
+        self.assertNotIn("hookSpecificOutput", out)
+        injected = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("FALCON", injected)
+        self.assertIn("freeze on main", injected)
+        self.assertEqual(self.notes(), [])
+
+        # No-note path exits 0 silently.
+        empty = self.run_cli(command=["python3", HELPER, "run"], cwd=self.project, stdin=json.dumps(agy_payload))
+        self.assertEqual((empty.returncode, empty.stdout), (0, ""))
+
+    def test_codex_user_hook_install_trust_and_post_tool_use_delivery(self):
+        codex_session = "33333333-4444-4555-8666-777777777777"
+        codex_home = self.home / ".codex"
+        rollout_dir = codex_home / "sessions" / "2026" / "11" / "30"
+        rollout_dir.mkdir(parents=True)
+        rollout = rollout_dir / f"rollout-2026-11-30T11-00-00-{codex_session}.jsonl"
+        rollout.write_text(json.dumps({
+            "type": "session_meta",
+            "payload": {"id": codex_session, "cwd": str(self.project), "source": "exec", "originator": "codex_exec"},
+        }) + "\n")
+
+        # Fake codex binary implementing app-server stdio hooks/list + config/batchWrite.
+        fake_codex = self.root / "fake-codex"
+        fake_codex.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+chome = Path(os.environ["CODEX_HOME"])
+hpath = (chome / "hooks.json").resolve()
+key = f"{hpath}:post_tool_use:0:0"
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({"id": rid, "result": {}}), flush=True)
+    elif m == "hooks/list":
+        data = json.loads(hpath.read_text())
+        cmd = data["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        print(json.dumps({"id": rid, "result": {"data": [{"cwd": "", "hooks": [{
+            "key": key, "sourcePath": str(hpath), "command": cmd,
+            "currentHash": "sha256:fakehash", "trustStatus": "untrusted",
+        }]}]}}), flush=True)
+    elif m == "config/batchWrite":
+        cfg = chome / "config.toml"
+        cfg.write_text(f'[hooks.state."{key}"]\\ntrusted_hash = "sha256:fakehash"\\n')
+        print(json.dumps({"id": rid, "result": {"status": "ok"}}), flush=True)
+""")
+        fake_codex.chmod(0o755)
+        self.env["JAMSESSION_CODEX_BIN"] = str(fake_codex)
+
+        # Unwired codex deliver is refused.
+        refused = self.run_cli(command=["python3", HELPER, "deliver", "codex", codex_session, "hi"])
+        self.assertEqual(refused.returncode, 3)
+
+        # Install writes hooks.json and trusts it in config.toml idempotently.
+        for _ in range(2):
+            res = self.run_cli("hooks", "install", str(self.project))
+            self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((codex_home / "hooks.json").is_file())
+        self.assertIn("trusted_hash", (codex_home / "config.toml").read_text())
+
+        # Deliver writes inbox note and PostToolUse hook returns additionalContext.
+        self.use_cli_on_path()
+        delivered = self.run_cli(command=["python3", HELPER, "deliver", "--if-exec", "codex", codex_session, "codeword OSPREY"])
+        self.assertEqual(delivered.returncode, 0, delivered.stderr)
+        self.assertEqual(len(self.notes()), 1)
+        got = self.hook(codex_session, rollout)
+        self.assertIn("OSPREY", got)
+        self.assertEqual(self.notes(), [])
+
+        # Untrusted hook (config.toml cleared) is refused again.
+        (codex_home / "config.toml").write_text("")
+        untrusted = self.run_cli(command=["python3", HELPER, "deliver", "--if-exec", "codex", codex_session, "hi"])
+        self.assertEqual(untrusted.returncode, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

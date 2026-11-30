@@ -14,9 +14,10 @@ jamsession_antigravity
 Run:    jamsession_antigravity run <new|session> <model> <effort> <read|edit> <prompt>
 Other:  jamsession_antigravity <list|which|models|message|usage|status|doctor|help>
 
-Message: message <session> <text> --resume-with <model> <effort> <read|edit>
-resumes once, not queued. Stop the owning process first; ownership cannot be
-verified. See `jamsession help message` and `jamsession help watch`.
+Message: message <session> <text> leaves an inbox note the running session reads
+before its next model call (needs `jamsession hooks install`).
+--resume-with <model> <effort> <read|edit> instead resumes once, not queued.
+Stop the owning process first; ownership cannot be verified. See `jamsession help message` and `jamsession help watch`.
 
 Antigravity edit mode uses accept-edits and dangerously-skip-permissions so the
 non-interactive session executes tool commands without prompt stalls. This
@@ -236,7 +237,9 @@ run_agent() {
 
 case "${1:-help}" in
   message)
-    shift; jamsession_validate_message "$@"; jamsession_resume_message
+    shift; jamsession_validate_message "$@"
+    [ "$JAMSESSION_MESSAGE_RESUME" -eq 1 ] || jamsession_inbox_message
+    jamsession_resume_message
     ;;
   run) shift; run_agent "$@" ;;
   which) shift; which_transcript "$@" ;;

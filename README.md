@@ -150,11 +150,11 @@ To send an asynchronous note, or contact your own live session:
 jamsession message codex SESSION_ID "Which checkout can I use? Reply to ..."
 ```
 
-Codex and Muse support asynchronous messages. Claude, Grok and Devin get an inbox
-note the running session reads after its next tool call; `jamsession hooks install
-<project>` wires that hook once per project (it merges into `.claude/settings.json`
-and adds `~/.grok/hooks/jamsession-inbox.json`), and `message` refuses when it is
-missing. Include your return provider and
+Codex and Muse support asynchronous messages. Claude, Grok, Devin, Antigravity
+and headless Codex (`codex exec`) get an inbox note the running session reads
+mid-run; `jamsession hooks install <project>` wires `.claude/settings.json` plus
+user-level Grok, Antigravity (`~/.gemini/config/hooks.json`) and Codex
+(`~/.codex/hooks.json`) hooks, and `message` refuses when unwired. Include your return provider and
 session ID so the other agent can message back, or agree on a reply-file path.
 Other bundled providers can resume once if you append
 `--resume-with <model> <effort> <read|edit>` and the session's owning process has
@@ -258,8 +258,8 @@ jamsession inbox MY_SESSION_ID read
 ```
 
 Notes live in one per-user inbox, `~/.agents/jamsession/inbox/`, whatever the
-project. The recipient must be a real session ID (Claude, Codex, Grok or Devin);
-roles and labels are refused. Read prints then archives notes, and expires
+project. The recipient must be a real session ID (Claude, Codex, Grok, Devin or
+Antigravity); roles and labels are refused. Read prints then archives notes, and expires
 recognized notes older than three days. Use direct messages for blockers and
 final handoffs.
 
