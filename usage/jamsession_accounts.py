@@ -97,6 +97,7 @@ class Account:
     keychain_env: dict[str, str]
     monthly_budget_usd: float | None = None
     min_usage: float | None = None
+    skip_until: datetime.datetime | None = None
     kind: str = ""
     backend: str = ""
     expect: str = ""
@@ -194,6 +195,48 @@ def _min_usage(path: Path, label: str, raw) -> float | None:
     return float(raw)
 
 
+def parse_timestamp(raw, label: str) -> datetime.datetime | None:
+    """Parse a timezone-aware TOML datetime or ISO-8601 string."""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, datetime.datetime):
+        dt = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.datetime.fromisoformat(text)
+        except ValueError:
+            raise AccountError(f"{label} must be an ISO-8601 timestamp with timezone") from None
+    else:
+        raise AccountError(f"{label} must be an ISO-8601 timestamp with timezone")
+    if dt.tzinfo is None:
+        raise AccountError(f"{label} must include a timezone offset")
+    return dt
+
+
+def now_timestamp() -> float:
+    """Current epoch seconds; honors JAMSESSION_NOW (ISO-8601 or epoch) for testing."""
+    override = (os.environ.get("JAMSESSION_NOW") or "").strip()
+    if override:
+        try:
+            return float(override)
+        except ValueError:
+            dt = parse_timestamp(override, "JAMSESSION_NOW")
+            if dt is not None:
+                return dt.timestamp()
+    return time.time()
+
+
+def is_active_until(raw, label: str = "until") -> bool:
+    """True when `raw` is unset or still in the future."""
+    dt = parse_timestamp(raw, label)
+    return dt is None or now_timestamp() < dt.timestamp()
+
+
 def _bin_path(path: Path, label: str, raw) -> str:
     if raw is None or raw == "":
         return ""
@@ -243,6 +286,7 @@ def load() -> dict[str, list[Account]]:
                 keychain_env=_string_map(path, f"{label}.keychain_env", body.get("keychain_env"), expand=False),
                 monthly_budget_usd=_budget(path, label, body.get("monthly_budget_usd")),
                 min_usage=_min_usage(path, label, body.get("min_usage")),
+                skip_until=parse_timestamp(body.get("skip_until"), f"{path}: {label}.skip_until"),
                 kind=kind,
                 backend=backend,
                 expect=expect,
@@ -275,6 +319,22 @@ def min_usage_for(provider: str, account: str) -> float | None:
         if item.name == account:
             return item.min_usage
     return None
+
+
+def skip_until_reason(provider: str, account: str) -> str:
+    """Why automated routing skips this account right now, or "" when active."""
+    provider = canonical(provider)
+    group = load().get(provider, [])
+    if not group:
+        return ""
+    if not account:
+        account = group[0].name
+    for item in group:
+        if item.name == account:
+            if item.skip_until is not None and now_timestamp() < item.skip_until.timestamp():
+                return f"skipped until {item.skip_until.isoformat()}"
+            return ""
+    return ""
 
 
 def _account(provider: str, account: str) -> Account:
@@ -737,7 +797,7 @@ def first_eligible(provider: str) -> str:
             reason = unavailable_reason(provider, item.name)
         except AccountError:
             continue
-        if reason or identity_mismatch(provider, item.name) or _below_account_floor(provider, item):
+        if reason or skip_until_reason(provider, item.name) or identity_mismatch(provider, item.name) or _below_account_floor(provider, item):
             continue
         return item.name
     return ""

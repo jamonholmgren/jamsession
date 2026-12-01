@@ -794,6 +794,109 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual(len(grok_calls), 2)
         self.assertEqual(grok_calls[1]["argv"], ["usage", "--json"])
 
+    def test_skip_until_and_rung_until_auto_revert(self):
+        root = Path(self.temp.name)
+        accounts_file = root / "accounts.toml"
+        accounts_file.write_text(
+            '[claude.personal]\n'
+            'min_usage = 5\n'
+            'skip_until = "2026-12-02T11:00:00-08:00"\n'
+            'env = { CLAUDE_CONFIG_DIR = "~/.claude-personal" }\n'
+            '[claude.work]\n'
+            'min_usage = 5\n'
+            'skip_until = "2026-12-02T11:00:00-08:00"\n'
+            'env = { CLAUDE_CONFIG_DIR = "~/.claude" }\n'
+            '[grok.ir]\n'
+            'min_usage = 5\n'
+            'env = { GROK_HOME = "~/.grok" }\n',
+            encoding="utf-8",
+        )
+        groups_file = root / "groups.toml"
+        groups_file.write_text(
+            '[group.daily]\n'
+            'balance = 2\n'
+            'rungs = [\n'
+            '  { provider = "antigravity", model = "neon@latest", effort = "medium" },\n'
+            '  { provider = "claude", model = "opus@latest", effort = "medium" },\n'
+            '  { provider = "codex", model = "sol@latest", effort = "high" },\n'
+            ']\n'
+            '[group.efficient]\n'
+            'rungs = [\n'
+            '  { provider = "devin", model = "swe-2.1@latest", effort = "max", meter = false },\n'
+            '  { provider = "claude", model = "sonnet@latest", effort = "high" },\n'
+            '  { provider = "codex", model = "terra@latest", effort = "high" },\n'
+            '  { provider = "grok:ir", model = "claude-sonnet-5-5", effort = "high", until = "2026-12-02T11:00:00-08:00" },\n'
+            ']\n',
+            encoding="utf-8",
+        )
+        routes_file = root / "routes.toml"
+        routes_file.write_text(
+            '[route.lead]\n'
+            'group = "daily"\n'
+            '[route.implement]\n'
+            'group = "efficient"\n',
+            encoding="utf-8",
+        )
+
+        def inspect_route(name: str, now_iso: str) -> list[str]:
+            env = {
+                **os.environ,
+                "JAMSESSION_ACCOUNTS": str(accounts_file),
+                "JAMSESSION_GROUPS": str(groups_file),
+                "JAMSESSION_ROUTES": str(routes_file),
+                "JAMSESSION_NOW": now_iso,
+                "JAMSESSION_USAGE_JSON": str(root / "empty-usage.json"),
+            }
+            out = subprocess.run(
+                [sys.executable, str(ROOT / "usage" / "jamsession_failover.py"), "route", name],
+                env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            return [line.split()[0] for line in out.stdout.splitlines() if line.strip()]
+
+        # Before reset: Claude accounts are omitted; grok:ir fallback is active on implement only.
+        self.assertEqual(inspect_route("lead", "2026-11-30T19:00:00-08:00"), ["antigravity", "codex"])
+        self.assertEqual(inspect_route("implement", "2026-11-30T19:00:00-08:00"), ["devin", "codex", "grok:ir"])
+
+        # After reset: Claude accounts return automatically and temporary grok:ir rung expires.
+        self.assertEqual(
+            inspect_route("lead", "2026-12-02T11:00:00-08:00"),
+            ["antigravity", "claude:personal", "claude:work", "codex"],
+        )
+        self.assertEqual(
+            inspect_route("implement", "2026-12-02T11:00:00-08:00"),
+            ["devin", "claude:personal", "claude:work", "codex"],
+        )
+
+        # Explicit account prepare still works while skip_until is active (manual/direct message).
+        old_env = {k: os.environ.get(k) for k in ("JAMSESSION_ACCOUNTS", "JAMSESSION_NOW")}
+        try:
+            os.environ["JAMSESSION_ACCOUNTS"] = str(accounts_file)
+            os.environ["JAMSESSION_NOW"] = "2026-11-30T19:00:00-08:00"
+            account, _, _ = failover.accounts.prepare("existing", "claude", "sess-1", "work")
+            self.assertEqual(account, "work")
+            self.assertEqual(failover.accounts.first_eligible("claude"), "")
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+        # Naive timestamp without timezone offset is rejected.
+        bad = root / "bad-accounts.toml"
+        bad.write_text('[claude.personal]\nskip_until = "2026-12-02T11:00:00"\n', encoding="utf-8")
+        old_acc = os.environ.get("JAMSESSION_ACCOUNTS")
+        try:
+            os.environ["JAMSESSION_ACCOUNTS"] = str(bad)
+            with self.assertRaises(failover.accounts.AccountError):
+                failover.accounts.load()
+        finally:
+            if old_acc is None:
+                os.environ.pop("JAMSESSION_ACCOUNTS", None)
+            else:
+                os.environ["JAMSESSION_ACCOUNTS"] = old_acc
+
 
 if __name__ == "__main__":
     unittest.main()

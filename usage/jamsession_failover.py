@@ -405,6 +405,34 @@ def groups_path() -> Path:
     raise Failure("groups.toml not found; reinstall Jam Session or set JAMSESSION_GROUPS")
 
 
+def active_entries(entries: list, label: str) -> list[dict]:
+    """Filter out rung entries whose optional `until` timestamp has passed."""
+    found: list[dict] = []
+    for item in entries:
+        if not isinstance(item, dict):
+            raise Failure(f"{label} rung must be a table")
+        try:
+            active = accounts.is_active_until(item.get("until"), f"{label}.until")
+        except accounts.AccountError as error:
+            raise Failure(str(error)) from None
+        if active:
+            found.append(item)
+    return found
+
+
+def drop_skipped(candidates: list[Candidate]) -> list[Candidate]:
+    """Omit candidates whose account has an active `skip_until`."""
+    kept: list[Candidate] = []
+    for candidate in candidates:
+        try:
+            skipped = bool(accounts.skip_until_reason(candidate.provider, candidate.account))
+        except accounts.AccountError:
+            skipped = False
+        if not skipped:
+            kept.append(candidate)
+    return kept
+
+
 def load_group(name: str) -> tuple[list[Candidate], int]:
     """The rungs of `[group.<name>]` in groups.toml, in rank order, and how many lead as balanced peers."""
     path = groups_path()
@@ -417,7 +445,8 @@ def load_group(name: str) -> tuple[list[Candidate], int]:
     peers = table.get("balance", 0)
     if isinstance(peers, bool) or not isinstance(peers, int) or peers < 0:
         raise Failure(f"group '{name}' balance must be a count of leading rungs")
-    return [rung(item) for item in rungs], min(peers, len(rungs))
+    active = active_entries(rungs, f"group '{name}'")
+    return [rung(item) for item in active], min(peers, len(active))
 
 
 def group_candidates(name: str) -> list[Candidate]:
@@ -560,12 +589,7 @@ def archetype_candidates(name: str, routes: dict) -> list[Candidate]:
     rungs = entry.get("rungs")
     if not isinstance(rungs, list) or not rungs:
         raise Failure(f"archetype '{name}' needs rungs")
-    found: list[Candidate] = []
-    for item in rungs:
-        if not isinstance(item, dict):
-            raise Failure(f"archetype '{name}' rung must be a table")
-        found.append(rung(item))
-    return found
+    return [rung(item) for item in active_entries(rungs, f"archetype '{name}'")]
 
 
 def route_effort(route: dict) -> str:
@@ -702,14 +726,14 @@ def expand_route(name: str, table: dict | None = None, balanced: bool = True) ->
             names, routes, route_effort(route), result["skip_below_usage"], size))
     elif "from" in route:
         result.update(kind="panel", size=int(route.get("size", len(route["from"]))),
-                      candidates=[rung(entry) for entry in route["from"]])
+                      candidates=drop_skipped([rung(entry) for entry in active_entries(route["from"], f"route '{name}'")]))
     elif "group" in route:
         group = route["group"]
         if not isinstance(group, str) or not group:
             raise Failure("group must be a name")
         rungs, peers = load_group(group)
         rungs = tag_archetype(with_effort(rungs, route_effort(route)), f"group:{group}")
-        candidates = expand_accounts(apply_prefer(rungs, route.get("prefer")), requested_first=False)
+        candidates = drop_skipped(expand_accounts(apply_prefer(rungs, route.get("prefer")), requested_first=False))
         # A preference, a panel, a route that opts out, or a resume keeps the group's order.
         if balanced and not route.get("prefer") and "size" not in route and route.get("balance", True) is not False:
             candidates = balance(candidates, rungs, peers, result["skip_below_usage"])
@@ -724,16 +748,16 @@ def expand_route(name: str, table: dict | None = None, balanced: bool = True) ->
         if not isinstance(archetype, str) or not archetype:
             raise Failure("archetype must be a name")
         candidates = tag_archetype(with_effort(archetype_candidates(archetype, routes), route_effort(route)), archetype)
-        result.update(kind="ladder", candidates=expand_accounts(candidates, requested_first=False))
+        result.update(kind="ladder", candidates=drop_skipped(expand_accounts(candidates, requested_first=False)))
     elif "rungs" in route:
-        result.update(kind="ladder", candidates=expand_accounts(
-            [rung(entry) for entry in route["rungs"]], requested_first=False))
+        result.update(kind="ladder", candidates=drop_skipped(expand_accounts(
+            [rung(entry) for entry in active_entries(route["rungs"], f"route '{name}'")], requested_first=False)))
     elif "tier" in route:
         table = table or load_tiers()
-        result.update(kind="ladder", candidates=tier_ladder(
+        result.update(kind="ladder", candidates=drop_skipped(tier_ladder(
             table, str(route["tier"]), str(route.get("effort", "default")),
             str(route.get("prefer", "")), bool(route.get("allow_lower", False)),
-            str(route.get("lowest_tier", ""))))
+            str(route.get("lowest_tier", "")))))
     else:
         raise Failure(f"route '{name}' needs group, rungs, from, from_archetypes, archetype, or tier")
     return result
@@ -1023,6 +1047,12 @@ def devin_exhausted(model: str) -> bool:
 
 
 def skip_reason(candidate: Candidate, access: str, usage: Usage, min_usage: float) -> str:
+    try:
+        until_reason = accounts.skip_until_reason(candidate.provider, candidate.account)
+    except accounts.AccountError:
+        until_reason = ""
+    if until_reason:
+        return until_reason
     if access == "read" and candidate.provider in EDIT_ONLY - READ_BY_PROMPT:
         return "read access unsupported"
     if candidate.provider == "grok":
@@ -1054,6 +1084,9 @@ def skip_reason(candidate: Candidate, access: str, usage: Usage, min_usage: floa
 
 def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *, cli: str, worksheet: str,
         min_usage: float, latest: "Latest | None" = None, remember: bool = False) -> int:
+    if not candidates:
+        print("failover: all routes refused or were skipped; there is no answer", file=sys.stderr)
+        return REFUSAL
     usage = Usage(cli)
     latest = latest or Latest()
     requested = candidates[0]

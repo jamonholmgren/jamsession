@@ -26,6 +26,9 @@ rungs = [
   { provider = "devin", model = "swe-2.1@latest", effort = "max", meter = false },
   { provider = "claude", model = "sonnet@latest", effort = "high" },
   { provider = "codex", model = "terra@latest", effort = "high" },
+  # Fallback for implementer seats until claude:personal resets (never Fable or Opus on grok:ir).
+  { provider = "grok:ir", model = "claude-sonnet-5-5", effort = "high", until = "2026-12-02T11:00:00-08:00" },
+  { provider = "grok:ir", model = "gpt-5.6-terra", effort = "high", until = "2026-12-02T11:00:00-08:00" },
 ]
 
 [group.cheap]

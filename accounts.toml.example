@@ -2,6 +2,8 @@
 # Jam Session does not overwrite an entry it did not just add. The first
 # account for a provider is the default. Each env map applies to that one run.
 #
+# `skip_until = "2026-12-02T11:00:00-08:00"` skips an account in automated routes and failover until that time (explicit runs still work).
+#
 # [claude.work]
 # min_usage = 5
 # env = { CLAUDE_CONFIG_DIR = "~/.claude" }
