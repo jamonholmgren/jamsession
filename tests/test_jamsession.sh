@@ -799,6 +799,11 @@ run_command env HOME="$USAGE_HOME" FAKE_LOG="$LOG" JAMSESSION_ACCOUNTS="$TEMP_RO
 check "every Claude account reads when several are read in one call" \
   test "$(grep -o '"status":"ok"' "$stdout_file" | wc -l | tr -d ' ')" -eq 2
 
+cursor_missing_start=$SECONDS
+run_command env JAMSESSION_CURSOR_BIN="$TEMP_ROOT/no-such-cursor" "$ROOT/jamsession" usage cursor --json
+check "missing Cursor binary reports usage unavailable" contains "$stdout_file" '"status":"unavailable"'
+check "missing Cursor binary does not wait on a capture" test $((SECONDS - cursor_missing_start)) -le 2
+
 cat >"$FAKE_BIN/agy" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
@@ -1009,6 +1014,20 @@ run_command env JAMSESSION_CLAUDE_BIN="$FAKE_BIN/claude-slow-usage" JAMSESSION_U
   "$ROOT/jamsession" usage claude --json
 check "Claude usage waits for the delayed Fable window" contains "$stdout_file" '"bucket_id":"weekly_fable"'
 
+# First-run onboarding stops at the theme picker and never shows a usage screen.
+cat >"$FAKE_BIN/claude-onboarding" <<'EOF'
+#!/usr/bin/env bash
+printf 'Welcome to Claude Code v9\n'
+printf 'Choose the text style that looks best with your terminal\n'
+sleep 30
+EOF
+chmod +x "$FAKE_BIN/claude-onboarding"
+claude_onboarding_start=$SECONDS
+run_command env HOME="$USAGE_HOME" JAMSESSION_USAGE_TIMEOUT=15 \
+  JAMSESSION_CLAUDE_BIN="$FAKE_BIN/claude-onboarding" "$ROOT/jamsession" usage claude --json
+check "Claude first-run onboarding reports usage unavailable" contains "$stdout_file" '"status":"unavailable"'
+check "Claude first-run onboarding does not wait out the timeout" test $((SECONDS - claude_onboarding_start)) -le 7
+
 ANSI_FIXTURES="$TEMP_ROOT/ansi-usage-fixtures"
 cp -R "$USAGE_FIXTURES" "$ANSI_FIXTURES"
 printf '\033[1mCurrent session\033[0m\n\033[1m6%%\033[0m used\nResets \033[1m4:30pm \\ local\033[0m\n' >"$ANSI_FIXTURES/claude.txt"
@@ -1027,6 +1046,25 @@ CONFIG_ONLY="$TEMP_ROOT/usage-path.conf"
 printf 'JAMSESSION_CODEX_BIN=%q\n' "$CONFIG_CODEX" >"$CONFIG_ONLY"
 run_command env PATH="/usr/bin:/bin" JAMSESSION_CONFIG="$CONFIG_ONLY" "$ROOT/jamsession" usage codex --json
 check "usage honors the provider path recorded by init" contains "$stdout_file" '"agent":"codex","status":"ok"'
+
+# Answers rate limits as soon as the request arrives, then logs "held" when
+# stdin stays open for another second.
+cat >"$FAKE_BIN/codex-usage-fast" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = app-server ]; then
+  while IFS= read -r line; do
+    case "$line" in *'"id":2'*) cat "$USAGE_FIXTURES/codex.json"; break ;; esac
+  done
+  IFS= read -r -t 1 line
+  [ $? -le 128 ] || printf 'held' >"$FAKE_LOG"
+fi
+EOF
+chmod +x "$FAKE_BIN/codex-usage-fast"
+: >"$LOG"
+run_command env FAKE_LOG="$LOG" USAGE_FIXTURES="$USAGE_FIXTURES" JAMSESSION_CODEX_BIN="$FAKE_BIN/codex-usage-fast" \
+  "$ROOT/jamsession" usage codex --json
+check "Codex usage closes stdin once rate limits arrive" contains "$stdout_file" '"agent":"codex","status":"ok"'
+check "Codex usage does not hold stdin open after the reply" test ! -s "$LOG"
 
 run_command env FAKE_LOG="$LOG" JAMSESSION_CODEX_BIN="$FAKE_BIN/codex" \
   JAMSESSION_USAGE_FIXTURE_DIR="$USAGE_FIXTURES" "$ROOT/jamsession" status codex
