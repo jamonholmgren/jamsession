@@ -170,6 +170,83 @@ class GrokQuotaTests(unittest.TestCase):
             with patch.dict(os.environ, {"JAMSESSION_USAGE_CACHE": cache_file, "GROK_HOME": home_b}, clear=False):
                 self.assertIsNone(reader.read_grok_tui_cache("/fake/grok", now=1001.0))
 
+    def test_grok_acp_billing_text_parses_weekly_monthly_and_rejects_invalid(self):
+        weekly = reader.grok_acp_billing_text({
+            "config": {
+                "creditUsagePercent": 8.0,
+                "currentPeriod": {
+                    "type": "USAGE_PERIOD_TYPE_WEEKLY",
+                    "start": "2026-11-30T05:12:33.892395+00:00",
+                    "end": "2026-12-07T05:12:33.892395+00:00",
+                },
+                "billingPeriodEnd": "2026-12-07T05:12:33.892395+00:00",
+            },
+            "subscription_tier": "SuperGrok Heavy",
+        })
+        self.assertEqual(weekly, "Weekly limit (SuperGrok Heavy)\n8% used\nResets: 2026-12-07T05:12:33Z")
+        monthly = reader.grok_acp_billing_text({
+            "config": {
+                "creditUsagePercent": 12.5,
+                "currentPeriod": {"type": "USAGE_PERIOD_TYPE_MONTHLY"},
+                "billingPeriodEnd": "2027-01-01T00:00:00Z",
+            },
+            "subscription_tier": "Pro",
+        })
+        self.assertEqual(monthly, "Monthly limit (Pro)\n12.5% used\nResets: 2027-01-01T00:00:00Z")
+        for bad in (
+            None,
+            {},
+            {"config": {"creditUsagePercent": 101, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY"}}},
+            {"config": {"creditUsagePercent": True, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY"}}},
+            {"config": {"creditUsagePercent": 8.0, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_UNKNOWN"}}},
+        ):
+            self.assertIsNone(reader.grok_acp_billing_text(bad))
+
+    def test_grok_usage_unsupported_cli_prefers_acp_billing_without_opening_pty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "fake-grok-acp"
+            fake_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "if len(sys.argv) > 1 and sys.argv[1] == 'usage':\n"
+                "    sys.stderr.write(\"Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.\\n\")\n"
+                "    raise SystemExit(1)\n"
+                "if sys.argv[1:4] == ['agent', '--no-leader', 'stdio']:\n"
+                "    assert os.environ.get('GROK_UNIFY_ASK') == '0'\n"
+                "    for line in sys.stdin:\n"
+                "        msg = json.loads(line)\n"
+                "        if msg.get('method') == 'initialize':\n"
+                "            print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'protocolVersion': 1}}), flush=True)\n"
+                "        elif msg.get('method') == '_x.ai/billing':\n"
+                "            print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {\n"
+                "                'config': {\n"
+                "                    'creditUsagePercent': 8.0,\n"
+                "                    'currentPeriod': {\n"
+                "                        'type': 'USAGE_PERIOD_TYPE_WEEKLY',\n"
+                "                        'end': '2026-12-07T05:12:33.892395+00:00',\n"
+                "                    },\n"
+                "                },\n"
+                "                'subscription_tier': 'SuperGrok Heavy',\n"
+                "            }}), flush=True)\n"
+                "            break\n"
+                "    raise SystemExit(0)\n"
+                "raise SystemExit(2)\n"
+            )
+            fake_bin.chmod(0o755)
+            stdout = io.StringIO()
+            with (
+                patch.dict(os.environ, {"JAMSESSION_USAGE_CACHE": str(tmp_path / "usage.json"), "GROK_HOME": str(tmp_path / "heavy")}, clear=False),
+                patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", str(fake_bin), "10"]),
+                patch.object(reader.pty, "openpty", side_effect=AssertionError("ACP billing must not spawn TUI")),
+                contextlib.redirect_stdout(stdout),
+            ):
+                self.assertEqual(reader.main(), 0)
+            self.assertEqual(
+                stdout.getvalue().strip(),
+                "Weekly limit (SuperGrok Heavy)\n8% used\nResets: 2026-12-07T05:12:33Z",
+            )
+
     def test_grok_usage_unsupported_cli_uses_cache_without_opening_pty(self):
         process = Mock(returncode=1)
         process.communicate.return_value = (
@@ -184,6 +261,7 @@ class GrokQuotaTests(unittest.TestCase):
                 patch.dict(os.environ, env, clear=False),
                 patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", "grok", "5"]),
                 patch.object(reader.subprocess, "Popen", return_value=process),
+                patch.object(reader, "grok_acp_billing", return_value=3),
                 patch.object(reader.pty, "openpty", side_effect=AssertionError("fresh cache must not spawn TUI")),
                 patch.object(reader, "stop_process") as stop,
                 contextlib.redirect_stdout(stdout),
@@ -203,6 +281,8 @@ class GrokQuotaTests(unittest.TestCase):
                 "import os, sys, termios, tty\n"
                 "if len(sys.argv) > 1 and sys.argv[1] == 'usage':\n"
                 "    sys.stderr.write(\"Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.\\n\")\n"
+                "    raise SystemExit(1)\n"
+                "if len(sys.argv) > 1 and sys.argv[1] == 'agent':\n"
                 "    raise SystemExit(1)\n"
                 f"with open({str(tui_runs)!r}, 'a') as f:\n"
                 "    f.write(os.environ.get('GROK_UNIFY_ASK', '') + '\\n')\n"

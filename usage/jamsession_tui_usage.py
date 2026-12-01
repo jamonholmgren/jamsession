@@ -488,6 +488,123 @@ def _grok_usage_cwd(fallback: str) -> str:
         return fallback
 
 
+def _format_percent(value: int | float) -> str:
+    text = format(Decimal(str(value)).normalize(), "f")
+    return "0" if text == "-0" else text
+
+
+def grok_acp_billing_text(result: dict) -> str | None:
+    """Format Grok 1.0.92 ACP `_x.ai/billing` response into shared usage lines."""
+    if not isinstance(result, dict):
+        return None
+    config = result.get("config")
+    if not isinstance(config, dict):
+        return None
+    used = config.get("creditUsagePercent")
+    if type(used) not in (int, float) or not math.isfinite(used) or not 0 <= used <= 100:
+        return None
+    current = config.get("currentPeriod")
+    period_type = str(current.get("type") or "").upper() if isinstance(current, dict) else ""
+    if "WEEKLY" in period_type:
+        heading = "Weekly limit"
+    elif "MONTHLY" in period_type:
+        heading = "Monthly limit"
+    else:
+        return None
+    tier = result.get("subscription_tier")
+    if isinstance(tier, str) and tier.strip():
+        heading = f"{heading} ({tier.strip()})"
+    raw_end = (current.get("end") if isinstance(current, dict) else None) or config.get("billingPeriodEnd")
+    reset_text = "not exposed"
+    if isinstance(raw_end, str) and raw_end.strip():
+        cleaned = raw_end.strip()
+        try:
+            parsed = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                reset_text = parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            else:
+                reset_text = cleaned
+        except ValueError:
+            reset_text = cleaned
+    return "\n".join((heading, f"{_format_percent(used)}% used", f"Resets: {reset_text}"))
+
+
+def grok_acp_billing(binary: str, timeout: float) -> int:
+    """Read Grok 1.0.92 plan quota over ACP stdio (`_x.ai/billing`), no TUI or model turn."""
+    environment = os.environ.copy()
+    environment["GROK_UNIFY_ASK"] = "0"
+    with tempfile.TemporaryDirectory(prefix="jamsession-grok-acp-") as directory:
+        process = subprocess.Popen(
+            [binary, "agent", "--no-leader", "stdio"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd=directory,
+            env=environment,
+        )
+
+        def send(frame: dict) -> None:
+            process.stdin.write((json.dumps(frame) + "\n").encode())
+            process.stdin.flush()
+
+        try:
+            send({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": 1, "clientCapabilities": {}},
+            })
+            deadline = time.monotonic() + timeout
+            buffer = b""
+            sent_billing = False
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([process.stdout], [], [], max(0.0, min(0.2, deadline - time.monotonic())))
+                if not ready:
+                    if process.poll() is not None:
+                        return 3
+                    continue
+                data = os.read(process.stdout.fileno(), 65536)
+                if not data:
+                    break
+                buffer += data
+                if len(buffer) > 1024 * 1024:
+                    return 3
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    try:
+                        frame = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(frame, dict):
+                        continue
+                    if frame.get("id") == 1:
+                        if "error" in frame or sent_billing:
+                            return 3
+                        sent_billing = True
+                        send({"jsonrpc": "2.0", "id": 2, "method": "_x.ai/billing", "params": {}})
+                    elif frame.get("id") == 2:
+                        if "error" in frame:
+                            return 3
+                        text = grok_acp_billing_text(frame.get("result"))
+                        if not text:
+                            return 3
+                        print(text)
+                        return 0
+            return 3
+        except (OSError, ValueError, TypeError, AttributeError):
+            return 3
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            stop_process(process)
+            try:
+                process.stdout.close()
+            except OSError:
+                pass
+
+
 def grok_usage(binary: str, timeout: int) -> int:
     """Read Grok's plan quota via `grok usage --json`; return 3 when the CLI requires `/usage`."""
     environment = os.environ.copy()
@@ -541,6 +658,11 @@ def main() -> int:
             return 1
         if status != 3:
             return status
+        remaining = timeout - (time.monotonic() - started)
+        if remaining > 0:
+            acp_status = grok_acp_billing(binary, min(remaining, 10.0))
+            if acp_status == 0:
+                return 0
         cached = read_grok_tui_cache(binary)
         if cached:
             print(cached)
