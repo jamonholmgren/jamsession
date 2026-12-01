@@ -114,6 +114,21 @@ class GrokQuotaTests(unittest.TestCase):
             self.assertEqual(reader.main(), 1)
         stop.assert_called_once_with(process)
 
+    def test_grok_usage_unsupported_cli_returns_3_without_tui_fallback(self):
+        process = Mock(returncode=1)
+        process.communicate.return_value = (
+            "",
+            "Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.\n",
+        )
+        with (
+            patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", "grok", "5"]),
+            patch.object(reader.subprocess, "Popen", return_value=process),
+            patch.object(reader.pty, "openpty", side_effect=AssertionError("must not fall back to TUI")),
+            patch.object(reader, "stop_process") as stop,
+        ):
+            self.assertEqual(reader.main(), 3)
+        stop.assert_called_once_with(process)
+
 
 class ProcessCleanupTests(unittest.TestCase):
     def test_already_exited_process_is_not_signalled(self):

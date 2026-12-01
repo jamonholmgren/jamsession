@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -99,6 +100,7 @@ class Account:
     kind: str = ""
     backend: str = ""
     expect: str = ""
+    bin: str = ""
 
 
 def accounts_path() -> Path:
@@ -192,6 +194,16 @@ def _min_usage(path: Path, label: str, raw) -> float | None:
     return float(raw)
 
 
+def _bin_path(path: Path, label: str, raw) -> str:
+    if raw is None or raw == "":
+        return ""
+    if not isinstance(raw, str):
+        raise AccountError(f"{path}: {label}.bin must be a string")
+    if any(char in raw for char in "\n\r\x00\"\\"):
+        raise AccountError(f"{path}: {label}.bin must be a single line")
+    return expand_value(raw)
+
+
 def load() -> dict[str, list[Account]]:
     """Accounts in file order. A missing file is no accounts."""
     path = accounts_path()
@@ -234,6 +246,7 @@ def load() -> dict[str, list[Account]]:
                 kind=kind,
                 backend=backend,
                 expect=expect,
+                bin=_bin_path(path, label, body.get("bin")),
             ))
     return found
 
@@ -280,13 +293,15 @@ def _account(provider: str, account: str) -> Account:
     raise AccountError(f"{provider} has no account '{account}'; known: {known}")
 
 
-def _launch_env(provider: str, env: dict[str, str]) -> dict[str, str]:
+def _launch_env(provider: str, env: dict[str, str], binary: str = "") -> dict[str, str]:
     """Claude set to its own default ~/.claude reads ~/.claude/.claude.json and
     a hashed Keychain item, not the default login, so that dir stays unset."""
     env = dict(env)
     if provider == "claude" and "CLAUDE_CONFIG_DIR" in env and \
             os.path.realpath(env["CLAUDE_CONFIG_DIR"]) == os.path.realpath(Path.home() / ".claude"):
         del env["CLAUDE_CONFIG_DIR"]
+    if binary:
+        env["JAMSESSION_ACCOUNT_BIN"] = binary
     return env
 
 
@@ -297,7 +312,8 @@ def env_for(provider: str, account: str) -> dict[str, str]:
         account = default_account(provider)
     if not account:
         return {}
-    return _launch_env(provider, _account(provider, account).env)
+    item = _account(provider, account)
+    return _launch_env(provider, item.env, item.bin)
 
 
 def resolve(provider: str, named: str) -> str:
@@ -683,6 +699,9 @@ def launch_usage(provider: str, account: str) -> str:
         return f"usage: {label} not cached yet{tail}"
     when = f" [{_age_text(age)}{tail}]" if age is not None else (f" [{tail[2:]}]" if tail else "")
     if row.get("status") != "ok":
+        err = row.get("error")
+        if isinstance(err, dict) and err.get("code") == "usage_unknown":
+            return f"usage: {label} usage unknown{when}"
         return f"usage: {label} unavailable at last check{when}"
     window = _governing_window(row.get("windows") or [])
     if window is None:
@@ -939,10 +958,11 @@ def identity_warnings(provider: str = "", account: str = "") -> list[str]:
                 peers = [other.name for other in by_uid.get(ident["user_id"], []) if other.name != item.name]
                 shared = f" (same user_id as {', '.join(f'grok:{p}' for p in peers)})" if peers else ""
                 home_text = _display_home(_grok_home_for(item))
+                bin_text = _display_home(Path(item.bin)) if item.bin else "grok"
                 choice = _grok_choice_label(item.expect)
                 line = (
                     f"warning: grok:{item.name} is signed into {ident['kind']}{shared}, "
-                    f"expected {item.expect}; fix: GROK_HOME={home_text} grok login (choose {choice})"
+                    f"expected {item.expect}; fix: GROK_HOME={home_text} {bin_text} login (choose {choice})"
                 )
                 if not account or account == item.name:
                     warnings.append(line)
@@ -956,10 +976,11 @@ def identity_warnings(provider: str = "", account: str = "") -> list[str]:
                 if account and account not in (first.name, dup.name):
                     continue
                 home_text = _display_home(_grok_home_for(dup))
+                bin_text = _display_home(Path(dup.bin)) if dup.bin else "grok"
                 choice = f"choose {_grok_choice_label(dup.expect)}" if dup.expect else "choose a different account"
                 warnings.append(
                     f"warning: grok:{dup.name} shares user_id with grok:{first.name}; "
-                    f"fix: GROK_HOME={home_text} grok login ({choice})"
+                    f"fix: GROK_HOME={home_text} {bin_text} login ({choice})"
                 )
     return warnings
 
@@ -1074,6 +1095,8 @@ def unavailable_reason(provider: str, account: str) -> str:
     if not account:
         return ""
     item = _account(provider, account)
+    if item.bin and not shutil.which(item.bin):
+        return f"binary {item.bin} not found"
     if item.kind == "api" and item.backend not in ("", CLAUDE_CLI_BACKEND):
         return f"unknown backend '{item.backend}'"
     for service in item.keychain_env.values():
@@ -1094,7 +1117,7 @@ def runtime_env(provider: str, account: str) -> dict[str, str]:
     """Env for one run, including Keychain values. Callers must not print it."""
     provider = canonical(provider)
     item = _account(provider, account)
-    env = _launch_env(provider, item.env)
+    env = _launch_env(provider, item.env, item.bin)
     for key, service in item.keychain_env.items():
         env[key] = read_keychain(service)
     env["JAMSESSION_ACCOUNT_NAME"] = item.name
@@ -1536,6 +1559,7 @@ def main(argv: list[str]) -> int:
         if account:
             for key in auth_overrides(args[1]):
                 print(f"unset {key}")
+            print("unset JAMSESSION_ACCOUNT_BIN")
         for key, value in env.items():
             print(f"env {key}={value}")
         return 0

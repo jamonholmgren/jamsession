@@ -405,10 +405,13 @@ def grok_usage(binary: str, timeout: int) -> int:
         )
         try:
             try:
-                output, _ = process.communicate(timeout=timeout)
+                output, err = process.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
                 return 1
             if process.returncode != 0:
+                combined = f"{output}\n{err}".lower()
+                if "run /usage inside grok" in combined or "can't show your plan's usage" in combined:
+                    return 3
                 return 1
             try:
                 payload = json.loads(output)

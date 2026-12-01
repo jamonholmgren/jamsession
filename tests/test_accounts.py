@@ -1669,6 +1669,107 @@ class GrokAccountTests(unittest.TestCase):
         self.assertIn("warning: grok:cursor shares user_id with grok:heavy", dup.stdout)
         self.assertIn("GROK_HOME=~/.grok-cursor grok login", dup.stdout)
 
+    def test_grok_per_account_bin_and_usage_unknown_failover(self):
+        pinned_bin = self.home / ".grok-heavy" / "bin" / "grok"
+        pinned_bin.parent.mkdir(parents=True, exist_ok=True)
+        pinned_bin.write_text(
+            "#!/bin/sh\n"
+            "if [ \"${1:-}\" = --version ]; then echo 'grok 1.0.92 (pinned)'; exit 0; fi\n"
+            "if [ \"${1:-}\" = models ]; then echo 'You are logged in with grok.com.'; exit 0; fi\n"
+            "if [ \"${1:-}\" = usage ]; then\n"
+            "  echo \"Error: \\`grok usage\\` can't show your plan's usage here yet. Run /usage inside grok instead.\" >&2\n"
+            "  exit 1\n"
+            "fi\n"
+            "printf 'BIN=pinned GROK_HOME=%s\\n' \"${GROK_HOME:-unset}\"\n"
+        )
+        pinned_bin.chmod(0o755)
+
+        heavy_home = self.home / ".grok-heavy"
+        (heavy_home / "auth.json").write_text(json.dumps({
+            "https://auth.x.ai::client-1": {
+                "user_id": "xai-uid-1",
+                "email": "u@example.com",
+                "oidc_issuer": "https://auth.x.ai",
+                "create_time": "2026-12-01T01:09:13Z",
+            },
+        }))
+        (self.cursor_home / "auth.json").write_text(json.dumps({
+            "cursor::session": {
+                "user_id": "cursor-uid-2",
+                "email": "",
+                "oidc_issuer": "https://cursor.com",
+                "create_time": "2026-12-01T00:58:20Z",
+            },
+        }))
+        self.accounts_path.write_text(
+            "[grok.heavy]\n"
+            "min_usage = 5\n"
+            'expect = "xai"\n'
+            'bin = "~/.grok-heavy/bin/grok"\n'
+            'env = { GROK_HOME = "~/.grok-heavy" }\n\n'
+            "[grok.cursor]\n"
+            "min_usage = 5\n"
+            'expect = "cursor"\n'
+            'env = { GROK_HOME = "~/.grok-cursor" }\n'
+        )
+
+        # doctor runs pinned binary for heavy and default binary for cursor, with no warnings.
+        doc = self.jam("doctor", "grok")
+        self.assertEqual(doc.returncode, 0, doc.stderr)
+        self.assertIn("grok 1.0.92 (pinned)", doc.stdout)
+        self.assertIn("grok:cursor:\n2.0.5\n", doc.stdout)
+        self.assertNotIn("warning: grok:", doc.stdout)
+
+        # usage reports "usage unknown" for heavy and reads cursor's quota without leaking bin.
+        usage_json = self.jam("usage", "grok", "--json")
+        self.assertEqual(usage_json.returncode, 2, usage_json.stderr)
+        parsed = json.loads(usage_json.stdout)
+        rows = {row["account"]: row for row in parsed["providers"]}
+        self.assertEqual(rows["heavy"]["status"], "unavailable")
+        self.assertEqual(rows["heavy"]["error"]["code"], "usage_unknown")
+        self.assertEqual(rows["heavy"]["error"]["message"], "usage unknown")
+        self.assertEqual(rows["cursor"]["status"], "ok")
+
+        # Inherited JAMSESSION_ACCOUNT_BIN from a parent heavy run does not leak to cursor.
+        cur = self.jam(
+            "run", "grok:cursor", "new", "grok-4.7", "low", "edit", "hi",
+            extra={"JAMSESSION_ACCOUNT_BIN": str(pinned_bin)},
+        )
+        self.assertEqual(cur.returncode, 0, cur.stderr)
+        self.assertNotIn("BIN=pinned", cur.stdout)
+        self.assertIn(f"GROK_HOME={self.cursor_home}", cur.stdout)
+
+        # Failover treats usage-unknown grok:heavy as available and tries heavy before cursor.
+        tiers = self.root / "tiers.toml"
+        tiers.write_text(
+            'tiers = [{ name = "E", models = ["grok"] }]\n\n'
+            '[model.grok]\n'
+            'via = [{ harness = "grok", id = "grok-4.7" }]\n'
+        )
+        usage_file = self.root / "usage-partial.json"
+        usage_file.write_text(usage_json.stdout)
+        fail = self.jam("run", "--failover", "grok", "new", "grok-4.7", "low", "edit", "hi", extra={
+            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_USAGE_JSON": str(usage_file),
+            "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
+        })
+        self.assertEqual(fail.returncode, 0, fail.stderr)
+        self.assertIn("BIN=pinned", fail.stdout)
+        self.assertIn(f"GROK_HOME={heavy_home}", fail.stdout)
+        self.assertIn("ran: provider=grok:heavy", fail.stderr)
+
+        # Missing pinned binary skips heavy cleanly and fails over to cursor.
+        pinned_bin.unlink()
+        missing = self.jam("run", "--failover", "grok", "new", "grok-4.7", "low", "edit", "hi", extra={
+            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_USAGE_JSON": str(usage_file),
+            "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
+        })
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertIn(f"GROK_HOME={self.cursor_home}", missing.stdout)
+        self.assertIn("skipping grok:heavy", missing.stderr)
+        self.assertIn("ran: provider=grok:cursor", missing.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

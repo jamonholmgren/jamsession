@@ -171,18 +171,28 @@ matching_object() {
   return 1
 }
 
+provider_bin() {
+  local var="$1" fallback="$2"
+  if [ -n "${JAMSESSION_ACCOUNT_BIN:-}" ]; then
+    printf '%s' "$JAMSESSION_ACCOUNT_BIN"
+  else
+    eval "printf '%s' \"\${$var:-$fallback}\""
+  fi
+}
+
 codex_usage() {
-  local output line limits rest key object primary secondary first=1 windows=""
+  local output line limits rest key object primary secondary first=1 windows="" bin
   if [ -n "${JAMSESSION_USAGE_FIXTURE_DIR:-}" ]; then
     [ -f "$JAMSESSION_USAGE_FIXTURE_DIR/codex.json" ] || return 1
     output="$(cat "$JAMSESSION_USAGE_FIXTURE_DIR/codex.json")"
   else
-    command -v "${JAMSESSION_CODEX_BIN:-codex}" >/dev/null 2>&1 || return 1
+    bin="$(provider_bin JAMSESSION_CODEX_BIN codex)"
+    command -v "$bin" >/dev/null 2>&1 || return 1
     output="$({
       printf '%s\n' '{"method":"initialize","id":1,"params":{"clientInfo":{"name":"jamsession","title":"Jam Session","version":"1"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}'
       printf '%s\n' '{"method":"account/rateLimits/read","id":2}'
       sleep 2
-    } | "${JAMSESSION_CODEX_BIN:-codex}" app-server --stdio 2>/dev/null)"
+    } | "$bin" app-server --stdio 2>/dev/null)"
   fi
   line="$(printf '%s\n' "$output" | grep '"id":2' | tail -1)"
   limits="$(matching_object "$line" '"rateLimitsByLimitId":')" || return 1
@@ -388,30 +398,36 @@ provider_usage() {
       }
       ;;
     claude)
-      capture_tui claude "${JAMSESSION_CLAUDE_BIN:-claude}" --ax-screen-reader --safe-mode --permission-mode plan || return 1
+      capture_tui claude "$(provider_bin JAMSESSION_CLAUDE_BIN claude)" --ax-screen-reader --safe-mode --permission-mode plan || return 1
       text="$(cat "$CAPTURE_FILE")"
       PROVIDER_WINDOWS="$(text_windows claude "$text")" || return 1
       ;;
     cursor)
-      capture_tui cursor "${JAMSESSION_CURSOR_BIN:-cursor-agent}" --mode ask --trust || return 1
+      capture_tui cursor "$(provider_bin JAMSESSION_CURSOR_BIN cursor-agent)" --mode ask --trust || return 1
       text="$(cat "$CAPTURE_FILE")"
       PROVIDER_WINDOWS="$(text_windows cursor "$text")" || return 1
       ;;
     grok)
-      text="$(tui_usage grok "${JAMSESSION_GROK_BIN:-grok}")" || return 1
+      local read_status=0
+      text="$(tui_usage grok "$(provider_bin JAMSESSION_GROK_BIN grok)")" || read_status=$?
+      if [ "$read_status" -eq 3 ]; then
+        PROVIDER_ERROR_CODE="usage_unknown"
+        PROVIDER_ERROR_MESSAGE="usage unknown"
+      fi
+      [ "$read_status" -eq 0 ] || return 1
       PROVIDER_WINDOWS="$(text_windows grok "$text")" || return 1
       ;;
     copilot)
-      text="$(tui_usage copilot "${JAMSESSION_COPILOT_BIN:-copilot}")" || return 1
+      text="$(tui_usage copilot "$(provider_bin JAMSESSION_COPILOT_BIN copilot)")" || return 1
       PROVIDER_WINDOWS="$(text_windows copilot "$text")" || return 1
       ;;
     devin)
-      text="$(tui_usage devin "${JAMSESSION_DEVIN_BIN:-devin}")" || return 1
+      text="$(tui_usage devin "$(provider_bin JAMSESSION_DEVIN_BIN devin)")" || return 1
       PROVIDER_WINDOWS="$(text_windows devin "$text")" || return 1
       ;;
     muse)
       local read_status=0
-      text="$(tui_usage muse "${JAMSESSION_MUSE_BIN:-muse}")" || read_status=$?
+      text="$(tui_usage muse "$(provider_bin JAMSESSION_MUSE_BIN muse)")" || read_status=$?
       if [ "$read_status" -eq 3 ]; then
         PROVIDER_ERROR_CODE="usage_not_observed"
         PROVIDER_ERROR_MESSAGE="Muse has no current subscription quota observation from usage/read or /usage; session tokens are not quota; no model call was made"
@@ -420,7 +436,7 @@ provider_usage() {
       PROVIDER_WINDOWS="$(text_windows muse "$text")" || return 1
       ;;
     antigravity)
-      text="$(tui_usage antigravity "${JAMSESSION_ANTIGRAVITY_BIN:-agy}")" || return 1
+      text="$(tui_usage antigravity "$(provider_bin JAMSESSION_ANTIGRAVITY_BIN agy)")" || return 1
       PROVIDER_WINDOWS="$(text_windows antigravity "$text")" || return 1
       ;;
     *) return 1 ;;
@@ -491,6 +507,7 @@ accounts_toml() {
 # the caller's subshell, so an account's usage is read with its own login.
 clear_auth_overrides() {
   local provider="$1" helper names key
+  unset JAMSESSION_ACCOUNT_BIN
   helper="$(accounts_py)" || return 1
   names="$("${JAMSESSION_PYTHON_BIN:-python3}" "$helper" auth-overrides "$provider")" || return 1
   for key in $names; do
@@ -516,6 +533,7 @@ apply_account_env() {
 }
 
 main() {
+  unset JAMSESSION_ACCOUNT_BIN
   local json=0 requested="" requested_account="" spec provider account windows row
   local first=1 successes=0 failures=0 rows="" human_file account_list full_list slot label row_label width=9 saw_account=0
   local full_count=0 only_account="" helper="" warnings=""

@@ -20,15 +20,22 @@
 # [codex.work]
 # env = { CODEX_HOME = "~/.codex" }
 #
+# # Pinned to 1.0.92 until Jamon unifies at the end of his billing period.
 # [grok.heavy]
 # min_usage = 5
 # expect = "xai"
-# env = { GROK_HOME = "~/.grok" }
+# bin = "~/.grok-heavy/bin/grok"
+# env = { GROK_HOME = "~/.grok-heavy" }
 #
 # [grok.cursor]
 # min_usage = 5
 # expect = "cursor"
 # env = { GROK_HOME = "~/.grok-cursor" }
+#
+# [grok.ir]
+# min_usage = 5
+# expect = "cursor"
+# env = { GROK_HOME = "~/.grok" }
 #
 # With two or more accounts, failover tries them in this order. One account,
 # or no accounts file, leaves the provider argument unchanged. A tiers via
