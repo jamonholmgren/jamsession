@@ -143,21 +143,119 @@ resolve_model() {
   JAMSESSION_EFFORT="$effort"
 }
 
-extract_json_response() {
-  local json_file="$1"
+stream_agy_output() {
+  local out_file="$1" session_file="$2" already_printed="${3:-0}"
+  if command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    "${JAMSESSION_PYTHON_BIN:-python3}" -u -c '
+import json, sys
+
+out_path, sess_path, printed = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+session_id = ""
+with open(out_path, "w", encoding="utf-8") as out:
+    for line in sys.stdin:
+        out.write(line)
+        out.flush()
+        if session_id:
+            continue
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        cid = obj.get("conversation_id")
+        if not cid and isinstance(obj.get("result"), dict):
+            cid = obj["result"].get("conversation_id")
+        if not cid and isinstance(obj.get("step_update"), dict):
+            cid = obj["step_update"].get("conversation_id")
+        if isinstance(cid, str) and cid:
+            session_id = cid
+            with open(sess_path, "w", encoding="utf-8") as sf:
+                sf.write(session_id)
+            if not printed:
+                sys.stderr.write(f"session: {session_id}\n")
+                sys.stderr.flush()
+                printed = True
+' "$out_file" "$session_file" "$already_printed"
+  else
+    local line cid="" printed="$already_printed"
+    : >"$out_file"
+    while IFS= read -r line || [ -n "$line" ]; do
+      printf '%s\n' "$line" >>"$out_file"
+      if [ -z "$cid" ]; then
+        cid="$(jamsession_json_string "$line" conversation_id || true)"
+        if [ -n "$cid" ]; then
+          printf '%s' "$cid" >"$session_file"
+          if [ "$printed" -eq 0 ]; then
+            jamsession_session "$cid"
+            printed=1
+          fi
+        fi
+      fi
+    done
+  fi
+}
+
+parse_agy_result() {
+  local json_file="$1" resp_file="$2" err_file="$3" meta_file="$4"
   if command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
     "${JAMSESSION_PYTHON_BIN:-python3}" -c '
 import json, sys
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as f:
-        data = json.load(f)
-    resp = data.get("response", "")
-    sys.stdout.write(resp)
-except Exception:
-    sys.exit(1)
-' "$json_file"
+
+src, resp_path, err_path, meta_path = sys.argv[1:5]
+record = None
+with open(src, "r", encoding="utf-8", errors="replace") as f:
+    for line in f:
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("event") == "result" and isinstance(obj.get("result"), dict):
+            record = obj["result"]
+        elif "status" in obj or "response" in obj or "error" in obj:
+            record = obj
+if record is None:
+    try:
+        obj = json.loads(open(src, "r", encoding="utf-8", errors="replace").read())
+        if isinstance(obj, dict):
+            record = obj.get("result") if obj.get("event") == "result" and isinstance(obj.get("result"), dict) else obj
+    except ValueError:
+        record = {}
+if not isinstance(record, dict):
+    record = {}
+status = str(record.get("status") or "")
+cid = str(record.get("conversation_id") or "")
+usage = record.get("usage") if isinstance(record.get("usage"), dict) else {}
+tokens = usage.get("total_tokens", record.get("total_tokens", ""))
+tokens_str = str(tokens) if isinstance(tokens, int) and not isinstance(tokens, bool) else ""
+resp = record.get("response")
+if isinstance(resp, str):
+    with open(resp_path, "w", encoding="utf-8") as rf:
+        rf.write(resp)
+err = record.get("error")
+if isinstance(err, str) and err:
+    with open(err_path, "w", encoding="utf-8") as ef:
+        ef.write(err)
+with open(meta_path, "w", encoding="utf-8") as mf:
+    mf.write(f"{status}\n{cid}\n{tokens_str}\n")
+' "$json_file" "$resp_file" "$err_file" "$meta_file"
   else
-    jamsession_json_string "$(cat "$json_file")" response || true
+    local content status cid tokens resp
+    content="$(cat "$json_file")"
+    status="$(jamsession_json_string "$content" status || true)"
+    cid="$(jamsession_json_string "$content" conversation_id || true)"
+    tokens="$(jamsession_json_number "$content" total_tokens || true)"
+    resp="$(jamsession_json_string "$content" response || true)"
+    printf '%s' "$resp" >"$resp_file"
+    printf '%s\n%s\n%s\n' "$status" "$cid" "$tokens" >"$meta_file"
   fi
 }
 
@@ -170,9 +268,10 @@ run_agent() {
   fi
   resolve_model
 
-  local session_id status provider_output provider_error json_content total_tokens result_status
+  local session_id="" status provider_output provider_error session_file resp_file err_file meta_file
+  local result_status="" meta_cid="" total_tokens="" printed_session=0
   local -a args
-  args=(-p "$JAMSESSION_PROMPT" --mode accept-edits --dangerously-skip-permissions --output-format json)
+  args=(-p "$JAMSESSION_PROMPT" --mode accept-edits --dangerously-skip-permissions --output-format stream-json)
   args+=(--model "$JAMSESSION_MODEL")
   case "$JAMSESSION_EFFORT" in
     default) ;;
@@ -181,51 +280,64 @@ run_agent() {
 
   if [ "$JAMSESSION_SESSION" != new ]; then
     args+=(--conversation "$JAMSESSION_SESSION")
+    session_id="$JAMSESSION_SESSION"
+    jamsession_session "$session_id"
+    printed_session=1
   fi
 
   jamsession_hint "Antigravity dangerously-skip-permissions auto-approves tool actions without confirmation."
   jamsession_make_temp_dir
   provider_output="$JAMSESSION_TEMP_DIR/antigravity.stdout"
   provider_error="$JAMSESSION_TEMP_DIR/antigravity.stderr"
+  session_file="$JAMSESSION_TEMP_DIR/antigravity.session"
+  resp_file="$JAMSESSION_TEMP_DIR/antigravity.response"
+  err_file="$JAMSESSION_TEMP_DIR/antigravity.error"
+  meta_file="$JAMSESSION_TEMP_DIR/antigravity.meta"
   status=0
-  (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$provider_output" 2>"$provider_error") || status=$?
+  (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null 2>"$provider_error") \
+    | stream_agy_output "$provider_output" "$session_file" "$printed_session"
+  status="${PIPESTATUS[0]}"
   [ ! -s "$provider_error" ] || cat "$provider_error" >&2
 
-  session_id=""
-  json_content=""
-  if [ -s "$provider_output" ]; then
-    json_content="$(cat "$provider_output")"
-    session_id="$(jamsession_json_string "$json_content" conversation_id || true)"
+  if [ -s "$session_file" ]; then
+    session_id="$(cat "$session_file")"
+    printed_session=1
   fi
+  if [ -s "$provider_output" ]; then
+    parse_agy_result "$provider_output" "$resp_file" "$err_file" "$meta_file"
+    {
+      IFS= read -r result_status || true
+      IFS= read -r meta_cid || true
+      IFS= read -r total_tokens || true
+    } <"$meta_file"
+  fi
+  [ -n "$session_id" ] || session_id="$meta_cid"
   [ -n "$session_id" ] || [ "$JAMSESSION_SESSION" = new ] || session_id="$JAMSESSION_SESSION"
 
   if [ -n "$session_id" ]; then
-    jamsession_session "$session_id"
+    [ "$printed_session" -eq 1 ] || jamsession_session "$session_id"
   elif [ "$status" -eq 0 ]; then
     printf 'jamsession_antigravity: provider returned no session identifier\n' >&2
     status=1
   fi
 
-  result_status="$(jamsession_json_string "$json_content" status || true)"
   if [ "$status" -eq 0 ] && [ "$result_status" = "SUCCESS" ]; then
-    extract_json_response "$provider_output" || status=1
+    if [ -f "$resp_file" ]; then
+      cat "$resp_file"
+    else
+      status=1
+    fi
   else
     [ "$status" -ne 0 ] || status=1
-    if [ -s "$provider_output" ]; then
-      local error_msg=""
-      if command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
-        error_msg="$("${JAMSESSION_PYTHON_BIN:-python3}" -c 'import json, sys; data = json.load(open(sys.argv[1])); print(data.get("error", ""))' "$provider_output" 2>/dev/null || true)"
-      fi
-      if [ -n "$error_msg" ]; then
-        printf '%s\n' "$error_msg" >&2
-      else
-        cat "$provider_output" >&2
-      fi
+    if [ -s "$err_file" ]; then
+      cat "$err_file" >&2
+      printf '\n' >&2
+    elif [ -s "$provider_output" ]; then
+      cat "$provider_output" >&2
     fi
   fi
 
   status="$(jamsession_refusal_status "$status" "$provider_output" "$provider_error")"
-  total_tokens="$(jamsession_json_number "$json_content" total_tokens || true)"
   if [ -n "$total_tokens" ]; then
     jamsession_session_size "$total_tokens"
   else

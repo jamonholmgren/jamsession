@@ -625,8 +625,40 @@ def _hook_run():
     return 0
 
 
-def grok_hook_path():
-    return Path.home() / ".grok" / "hooks" / "jamsession-inbox.json"
+def grok_home():
+    raw = os.environ.get("GROK_HOME")
+    return Path(raw).expanduser() if raw else Path.home() / ".grok"
+
+
+def grok_homes():
+    homes = []
+    if os.environ.get("GROK_HOME"):
+        homes.append(Path(os.environ["GROK_HOME"]).expanduser())
+    acc_override = os.environ.get("JAMSESSION_ACCOUNTS")
+    acc_path = Path(acc_override) if acc_override else Path.home() / ".agents" / "jamsession" / "accounts.toml"
+    if tomllib is not None and acc_path.is_file():
+        try:
+            table = tomllib.loads(acc_path.read_text(encoding="utf-8"))
+            grok_table = table.get("grok") if isinstance(table, dict) else None
+            if isinstance(grok_table, dict):
+                for body in grok_table.values():
+                    env = body.get("env") if isinstance(body, dict) else None
+                    raw = env.get("GROK_HOME") if isinstance(env, dict) else None
+                    if isinstance(raw, str) and raw.strip():
+                        homes.append(Path(raw).expanduser())
+        except (OSError, ValueError):
+            pass
+    homes.append(Path.home() / ".grok")
+    homes += sorted(p for p in Path.home().glob(".grok-*") if p.is_dir())
+    unique = []
+    for home in homes:
+        if home not in unique:
+            unique.append(home)
+    return unique
+
+
+def grok_hook_path(home=None):
+    return (home or grok_home()) / "hooks" / "jamsession-inbox.json"
 
 
 def agy_hook_path():
@@ -1090,10 +1122,11 @@ def install_copilot():
 
 
 def install(project):
-    grok_path = grok_hook_path()
-    if grok_path.parent.parent.is_dir() and not grok_path.exists():
-        write_json_atomic(grok_path, {"hooks": {"PostToolUse": [hook_entry()]}})
-        print(f"hooks: added the inbox hook for Grok at {grok_path}")
+    for home in grok_homes():
+        grok_path = grok_hook_path(home)
+        if home.is_dir() and not grok_path.exists():
+            write_json_atomic(grok_path, {"hooks": {"PostToolUse": [hook_entry()]}})
+            print(f"hooks: added the inbox hook for Grok at {grok_path}")
     install_antigravity()
     install_codex(project)
     install_cursor()
@@ -1202,29 +1235,40 @@ def claude_project(session):
     return fallback
 
 
+def grok_session_home(session):
+    for home in grok_homes():
+        if (home / "agent-host" / "sessions" / session).is_dir():
+            return home
+        for _ in (home / "sessions").glob(f"*/{session}"):
+            return home
+    return None
+
+
 def grok_project(session):
-    meta = Path.home() / ".grok" / "agent-host" / "sessions" / session / "meta.json"
-    if meta.is_file():
-        try:
-            data = json.loads(meta.read_text(encoding="utf-8", errors="replace"))
-            paths = data.get("workspacePaths") if isinstance(data, dict) else None
-            if isinstance(paths, list):
-                for item in paths:
-                    if isinstance(item, str) and item.startswith("/"):
-                        return item
-        except (OSError, ValueError):
-            pass
-    for folder in (Path.home() / ".grok" / "sessions").glob(f"*/{session}"):
-        return unquote(folder.parent.name)
+    for home in grok_homes():
+        meta = home / "agent-host" / "sessions" / session / "meta.json"
+        if meta.is_file():
+            try:
+                data = json.loads(meta.read_text(encoding="utf-8", errors="replace"))
+                paths = data.get("workspacePaths") if isinstance(data, dict) else None
+                if isinstance(paths, list):
+                    for item in paths:
+                        if isinstance(item, str) and item.startswith("/"):
+                            return item
+            except (OSError, ValueError):
+                pass
+        for folder in (home / "sessions").glob(f"*/{session}"):
+            return unquote(folder.parent.name)
     return None
 
 
 def grok_record(session):
-    agent_host = Path.home() / ".grok" / "agent-host" / "sessions" / session
-    if agent_host.is_dir():
-        return str(agent_host)
-    for folder in (Path.home() / ".grok" / "sessions").glob(f"*/{session}"):
-        return str(folder)
+    for home in grok_homes():
+        agent_host = home / "agent-host" / "sessions" / session
+        if agent_host.is_dir():
+            return str(agent_host)
+        for folder in (home / "sessions").glob(f"*/{session}"):
+            return str(folder)
     return None
 
 
@@ -1478,18 +1522,30 @@ def deliver(provider, session, text, if_exec=False):
                       "headless codex session would never read the note. Run `jamsession hooks install`.",
                       file=sys.stderr)
             return UNAVAILABLE
-    elif provider in ("grok", "cursor", "muse", "copilot"):
-        rec_fn = {"grok": grok_record, "cursor": cursor_record,
-                  "muse": muse_record, "copilot": copilot_record}[provider]
-        hook_fn = {"grok": grok_hook_path, "cursor": cursor_hook_path,
-                   "muse": muse_hook_path, "copilot": copilot_hook_path}[provider]
+    elif provider == "grok":
+        session_home = grok_session_home(session)
+        if session_home is None:
+            print(f"jamsession: cannot find {provider} session '{session}'; "
+                  "no live delivery is available", file=sys.stderr)
+            return UNAVAILABLE
+        hook_path = grok_hook_path(session_home)
+        try:
+            commands = settings_commands(hook_path)
+        except (OSError, ValueError, AttributeError, TypeError):
+            commands = []
+        if not any(isinstance(c, str) and HOOK_MARKER in c for c in commands):
+            print(f"jamsession: {hook_path} does not wire the inbox hook, so a running {provider} session "
+                  "would never read the note. Run `jamsession hooks install`, then restart that "
+                  "session, or use --resume-with once it has exited.", file=sys.stderr)
+            return UNAVAILABLE
+    elif provider in ("cursor", "muse", "copilot"):
+        rec_fn = {"cursor": cursor_record, "muse": muse_record, "copilot": copilot_record}[provider]
+        hook_fn = {"cursor": cursor_hook_path, "muse": muse_hook_path, "copilot": copilot_hook_path}[provider]
         if not rec_fn(session):
             print(f"jamsession: cannot find {provider} session '{session}'; "
                   "no live delivery is available", file=sys.stderr)
             return UNAVAILABLE
-        cwd = grok_project(session) if provider == "grok" else None
-        project = project_root(cwd) if cwd else None
-        if not wired(project, provider):
+        if not wired(None, provider):
             print(f"jamsession: {hook_fn()} does not wire the inbox hook, so a running {provider} session "
                   "would never read the note. Run `jamsession hooks install`, then restart that "
                   "session, or use --resume-with once it has exited.", file=sys.stderr)

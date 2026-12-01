@@ -54,6 +54,13 @@ AUTH_OVERRIDES = {
         # An inherited dir would point an account without one at another login.
         "CLAUDE_CONFIG_DIR",
     ),
+    "grok": (
+        "XAI_API_KEY", "GROK_AUTH", "GROK_AUTH_PATH", "GROK_AUTH_PROVIDER_COMMAND",
+        "GROK_OIDC_ISSUER", "GROK_OIDC_CLIENT_ID", "GROK_OIDC_AUDIENCE", "GROK_OIDC_SCOPES",
+        "GROK_OAUTH2_ISSUER", "GROK_OAUTH2_CLIENT_ID", "GROK_OAUTH2_SCOPES",
+        "GROK_OAUTH2_PRINCIPAL_ID", "GROK_OAUTH2_PRINCIPAL_TYPE", "GROK_OAUTH2_REFERRER",
+        "GROK_HOME",
+    ),
 }
 
 
@@ -781,11 +788,26 @@ def store_usage_report(raw: str) -> None:
                 old_rows = old["providers"]
         except (OSError, json.JSONDecodeError, UnicodeError):
             old_rows = []
-        replaced = {
+        replaced_all = {
             row.get("agent") for row in new_rows
-            if isinstance(row, dict) and isinstance(row.get("agent"), str)
+            if isinstance(row, dict) and isinstance(row.get("agent"), str) and not (row.get("account") or "")
         }
-        kept = [row for row in old_rows if not (isinstance(row, dict) and row.get("agent") in replaced)]
+        replaced_tagged = {
+            (row.get("agent"), row.get("account") or "") for row in new_rows
+            if isinstance(row, dict) and isinstance(row.get("agent"), str) and (row.get("account") or "")
+        }
+        tagged_agents = {agent for agent, _ in replaced_tagged}
+        kept = [
+            row for row in old_rows
+            if not (
+                isinstance(row, dict)
+                and (
+                    row.get("agent") in replaced_all
+                    or (row.get("agent"), row.get("account") or "") in replaced_tagged
+                    or (row.get("agent") in tagged_agents and not (row.get("account") or ""))
+                )
+            )
+        ]
         checked = int(time.time())
         fresh = [dict(row, checked_at=checked) for row in new_rows if isinstance(row, dict)]
         status = incoming.get("status") if isinstance(incoming.get("status"), str) else "partial"
@@ -830,13 +852,13 @@ def runtime_env(provider: str, account: str) -> dict[str, str]:
     env = _launch_env(provider, item.env)
     for key, service in item.keychain_env.items():
         env[key] = read_keychain(service)
+    env["JAMSESSION_ACCOUNT_NAME"] = item.name
+    env["JAMSESSION_ACCOUNT_PROVIDER"] = provider
     if item.kind or item.backend:
         if item.kind:
             env["JAMSESSION_ACCOUNT_KIND"] = item.kind
         if item.backend or item.kind == "api":
             env["JAMSESSION_ACCOUNT_BACKEND"] = item.backend or CLAUDE_CLI_BACKEND
-        env["JAMSESSION_ACCOUNT_NAME"] = item.name
-        env["JAMSESSION_ACCOUNT_PROVIDER"] = provider
     return env
 
 
@@ -1082,8 +1104,8 @@ def _inline_table(mapping: dict[str, str]) -> str:
 
 
 def _config_dir(provider: str) -> Path:
-    key = "CLAUDE_CONFIG_DIR" if provider == "claude" else "CODEX_HOME"
-    fallback = Path.home() / (".claude" if provider == "claude" else ".codex")
+    key = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}[provider]
+    fallback = Path.home() / {"claude": ".claude", "codex": ".codex", "grok": ".grok"}[provider]
     found = load().get(provider, [])
     if found and found[0].env.get(key):
         return Path(found[0].env[key])
@@ -1151,8 +1173,8 @@ def command_add(args: list[str]) -> None:
     if len(args) < 2:
         raise AccountError("accounts add needs <provider> <name>")
     provider, name = canonical(args[0]), args[1]
-    if provider not in ("claude", "codex"):
-        raise AccountError("accounts add supports claude and codex")
+    if provider not in ("claude", "codex", "grok"):
+        raise AccountError("accounts add supports claude, codex and grok")
     if not NAME.fullmatch(name):
         raise AccountError(f"invalid account '{name}'")
     link = False
@@ -1201,15 +1223,36 @@ def command_add(args: list[str]) -> None:
         backend = CLAUDE_CLI_BACKEND
     if accounts_path().is_file() and name in names(provider):
         raise AccountError(f"{provider} already has an account '{name}'")
-    folder = f".claude-{name}" if provider == "claude" else f".codex-{name}"
+    folder = f".{provider}-{name}"
     dest = Path.home() / folder
     dest.mkdir(parents=True, exist_ok=True)
     os.chmod(dest, 0o700)
     if link:
         _link_from_default(provider, dest)
+    if provider == "grok":
+        cfg = dest / "config.toml"
+        if not cfg.exists() and not cfg.is_symlink():
+            cfg.write_text("[features]\nunify_ask = false\n", encoding="utf-8")
+        hook = dest / "hooks" / "jamsession-inbox.json"
+        if not hook.exists() and not hook.is_symlink():
+            hook.parent.mkdir(parents=True, exist_ok=True)
+            hook.write_text(
+                json.dumps({
+                    "hooks": {
+                        "PostToolUse": [{
+                            "hooks": [{
+                                "type": "command",
+                                "command": 'f="$HOME/.agents/jamsession/bin/jamsession_hooks.py"; [ ! -f "$f" ] || python3 "$f" run; exit 0',
+                                "timeout": 30,
+                            }]
+                        }]
+                    }
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
     if provider == "claude" and kind != "api":
         _install_claude_wrapper(name)
-    env_key = "CLAUDE_CONFIG_DIR" if provider == "claude" else "CODEX_HOME"
+    env_key = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}[provider]
     lines = [f"[{provider}.{name}]"]
     if kind:
         lines.append(f"kind = {_toml_string(kind)}")
@@ -1227,6 +1270,9 @@ def command_add(args: list[str]) -> None:
     if kind == "api":
         service = next(iter(keychain.values()))
         print(f"security add-generic-password -s {service} -a $USER -w")
+        return
+    if provider == "grok":
+        print(f"GROK_HOME=~/{folder} grok login")
         return
     print(f"CODEX_HOME=~/{folder} codex login")
 

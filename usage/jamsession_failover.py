@@ -986,15 +986,29 @@ def attempt(cli: str, worksheet: str, candidate: Candidate, session: str, access
         return status, reply.read()
 
 
-def grok_out_of_credit() -> bool:
+def grok_out_of_credit(account: str = "") -> bool:
     """The Grok adapter's marker for a spent balance (HTTP 402), within its one-hour hold."""
-    home = Path(os.environ.get("JAMSESSION_HOME") or Path.home() / ".agents" / "jamsession")
-    mark = Path(os.environ.get("JAMSESSION_GROK_NO_CREDIT_MARK") or home / "state" / "grok-out-of-credit")
-    try:
-        since = int(mark.read_text(encoding="utf-8").split()[0])
-    except (OSError, ValueError, IndexError):
-        return False
-    return time.time() - since < float(os.environ.get("JAMSESSION_GROK_NO_CREDIT_HOLD") or 3600)
+    override = os.environ.get("JAMSESSION_GROK_NO_CREDIT_MARK")
+    if override:
+        marks = [Path(override)]
+    else:
+        home = Path(os.environ.get("JAMSESSION_HOME") or Path.home() / ".agents" / "jamsession")
+        pool = account or accounts.default_account("grok")
+        if pool:
+            marks = [home / "state" / f"grok-out-of-credit-{pool}"]
+            if not account:
+                marks.append(home / "state" / "grok-out-of-credit")
+        else:
+            marks = [home / "state" / "grok-out-of-credit"]
+    hold = float(os.environ.get("JAMSESSION_GROK_NO_CREDIT_HOLD") or 3600)
+    for mark in marks:
+        try:
+            since = int(mark.read_text(encoding="utf-8").split()[0])
+        except (OSError, ValueError, IndexError):
+            continue
+        if time.time() - since < hold:
+            return True
+    return False
 
 
 def devin_exhausted(model: str) -> bool:
@@ -1011,7 +1025,7 @@ def devin_exhausted(model: str) -> bool:
 def skip_reason(candidate: Candidate, access: str, usage: Usage, min_usage: float) -> str:
     if access == "read" and candidate.provider in EDIT_ONLY - READ_BY_PROMPT:
         return "read access unsupported"
-    if candidate.provider == "grok" and grok_out_of_credit():
+    if candidate.provider == "grok" and grok_out_of_credit(candidate.account):
         return "Grok balance exhausted"
     if candidate.provider == "devin" and devin_exhausted(candidate.model):
         return "Devin quota exhausted"

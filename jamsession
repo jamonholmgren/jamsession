@@ -56,7 +56,7 @@ Usage:
   jamsession which <provider> [session]
   jamsession models <provider>
   jamsession usage [provider[:account]] [--json]
-  jamsession accounts add <claude|codex> <name> [--link] [--kind api] [--budget <usd>] [--keychain KEY=service]
+  jamsession accounts add <claude|codex|grok> <name> [--link] [--kind api] [--budget <usd>] [--keychain KEY=service]
   jamsession accounts list
   jamsession status [provider]
   jamsession doctor [provider]
@@ -1188,15 +1188,16 @@ help_topic() {
     accounts)
       cat <<EOF
 Usage: jamsession accounts list
-       jamsession accounts add <claude|codex> <name> [--link] [--kind api] [--budget <usd>] [--keychain KEY=service]
+       jamsession accounts add <claude|codex|grok> <name> [--link] [--kind api] [--budget <usd>] [--keychain KEY=service]
 
 Accounts file: $(accounts_file)
 
-The first account for a provider is the default. add creates ~/.claude-<name>
-or ~/.codex-<name>, writes the accounts.toml entry, and prints the one login
-command. --link symlinks Claude settings.json and skills, or Codex config.toml,
-from the default account. list shows each account, its usage, and API spend
-against a monthly budget. Jam Session does not overwrite an existing entry.
+The first account for a provider is the default. add creates ~/.claude-<name>,
+~/.codex-<name>, or ~/.grok-<name>, writes the accounts.toml entry, and prints
+the one login command. --link symlinks Claude settings.json and skills, or
+Codex/Grok config.toml, from the default account. list shows each account, its
+usage, and API spend against a monthly budget. Jam Session does not overwrite
+an existing entry.
 
 Every new or resumed run prints one line with the chosen account's usage from
 the usage cache. A cache older than 30 minutes (JAMSESSION_USAGE_TTL seconds)
@@ -1217,8 +1218,8 @@ The skip reads the longest window. A 5-hour session window does not make an
 account unavailable when a weekly or monthly window is present. usage and
 accounts list show the weekly window first. Another account is accounts add,
 plus a tiers via when the tiers file names accounts.
-Codex accounts set CODEX_HOME the same way Claude sets CLAUDE_CONFIG_DIR.
-jamsession recall searches every account's history.
+Codex accounts set CODEX_HOME and Grok accounts set GROK_HOME the same way Claude sets CLAUDE_CONFIG_DIR.
+jamsession status and doctor check each named account; jamsession recall searches every account's history.
 
 keychain_env reads a macOS Keychain item for that run only, with
 security find-generic-password -s <service> -w. The value is not logged or
@@ -1609,6 +1610,57 @@ EOF
 command_name="$1"
 shift
 
+doctor_account() {
+  local provider="$1" account="$2" adapter="$3" env_name
+  env_name="$(account_env_name "$provider")"
+  (
+    PROVIDER="$provider"
+    ACCOUNT_NAME="$account"
+    unset "$env_name"
+    prepare_account new new
+    with_account_env "$adapter" doctor
+  )
+}
+
+doctor_provider() {
+  local raw="$1" inline_header="${2:-0}" adapter file account_list="" count=0 only="" acc failures=0 first=1
+  split_provider "$raw"
+  adapter="$(require_adapter "$PROVIDER")"
+  if [ -n "$ACCOUNT_NAME" ]; then
+    [ "$inline_header" -eq 0 ] || printf '\n%s:%s:\n' "$PROVIDER" "$ACCOUNT_NAME"
+    doctor_account "$PROVIDER" "$ACCOUNT_NAME" "$adapter" || return 1
+    return 0
+  fi
+  file="$(accounts_file)"
+  if [ -f "$file" ] && command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    account_list="$("${JAMSESSION_PYTHON_BIN:-python3}" "$(accounts_helper)" names "$PROVIDER" 2>/dev/null || true)"
+  fi
+  while IFS= read -r acc; do
+    [ -n "$acc" ] || continue
+    count=$((count + 1))
+    only="$acc"
+  done <<<"$account_list"
+  if [ "$count" -le 1 ]; then
+    [ "$inline_header" -eq 0 ] || printf '\n%s:\n' "$PROVIDER"
+    if [ -n "$only" ]; then
+      doctor_account "$PROVIDER" "$only" "$adapter" || return 1
+    else
+      "$adapter" doctor || return 1
+    fi
+    return 0
+  fi
+  while IFS= read -r acc; do
+    [ -n "$acc" ] || continue
+    if [ "$inline_header" -eq 1 ] || [ "$first" -eq 0 ]; then
+      printf '\n'
+    fi
+    printf '%s:%s:\n' "$PROVIDER" "$acc"
+    first=0
+    doctor_account "$PROVIDER" "$acc" "$adapter" || failures=$((failures + 1))
+  done <<<"$account_list"
+  [ "$failures" -eq 0 ] || return "$failures"
+}
+
 case "$command_name" in
   inbox)
     inbox_command "$@"
@@ -1680,22 +1732,37 @@ case "$command_name" in
     failover_exec "$command_name" "$command_name" "$@"
     ;;
   list)
-    [ $# -ge 1 ] && [ $# -le 2 ] || die "list needs <provider> [count]"
-    provider="$1"; shift
-    exec "$(require_adapter "$provider")" list "$@"
+    [ $# -ge 1 ] && [ $# -le 2 ] || die "list needs <provider[:account]> [count]"
+    split_provider "$1"; shift
+    adapter="$(require_adapter "$PROVIDER")"
+    if [ -n "$ACCOUNT_NAME" ]; then
+      prepare_account new new
+      launch_exec "$adapter" list "$@"
+    fi
+    exec "$adapter" list "$@"
     ;;
   which)
-    [ $# -ge 1 ] && [ $# -le 2 ] || die "which needs <provider> [session]"
-    provider="$1"; shift
-    exec "$(require_adapter "$provider")" which "$@"
+    [ $# -ge 1 ] && [ $# -le 2 ] || die "which needs <provider[:account]> [session]"
+    split_provider "$1"; shift
+    adapter="$(require_adapter "$PROVIDER")"
+    if [ -n "$ACCOUNT_NAME" ]; then
+      prepare_account new new
+      launch_exec "$adapter" which "$@"
+    fi
+    exec "$adapter" which "$@"
     ;;
   models)
-    [ $# -eq 1 ] || die "$command_name needs <provider>"
-    provider="$1"
-    exec "$(require_adapter "$provider")" "$command_name"
+    [ $# -eq 1 ] || die "$command_name needs <provider[:account]>"
+    split_provider "$1"
+    adapter="$(require_adapter "$PROVIDER")"
+    if [ -n "$ACCOUNT_NAME" ]; then
+      prepare_account new new
+      launch_exec "$adapter" "$command_name"
+    fi
+    exec "$adapter" "$command_name"
     ;;
   usage)
-    [ $# -le 2 ] || die "usage takes [provider] [--json]"
+    [ $# -le 2 ] || die "usage takes [provider[:account]] [--json]"
     exec "$(usage_helper)" "$@"
     ;;
   accounts)
@@ -1712,7 +1779,7 @@ case "$command_name" in
     status_provider="${1:-}"
     doctor_status=0
     if [ -n "$status_provider" ]; then
-      "$(require_adapter "$status_provider")" doctor || doctor_status=$?
+      doctor_provider "$status_provider" 0 || doctor_status=$?
       printf '\nUsage:\n'
       "$(usage_helper)" "$status_provider" || true
     else
@@ -1728,13 +1795,13 @@ case "$command_name" in
   doctor)
     [ $# -le 1 ] || die "doctor takes at most one provider"
     if [ $# -eq 1 ]; then
-      exec "$(require_adapter "$1")" doctor
+      doctor_provider "$1" 0
+      exit $?
     fi
     failures=0
     while IFS= read -r provider; do
       [ -n "$provider" ] || continue
-      printf '\n%s:\n' "$provider"
-      "$(require_adapter "$provider")" doctor || failures=$((failures + 1))
+      doctor_provider "$provider" 1 || failures=$((failures + 1))
     done < <(list_adapters)
     exit "$failures"
     ;;

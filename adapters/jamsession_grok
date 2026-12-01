@@ -9,9 +9,13 @@ jamsession_adapter_setup grok grok JAMSESSION_GROK_BIN
 export GROK_UNIFY_ASK="${GROK_UNIFY_ASK:-0}"
 
 # A spent Grok Build balance (HTTP 402) is a refusal, remembered for an hour so
-# failover skips Grok without paying a failed launch; the next success clears it.
+# failover skips that Grok pool without paying a failed launch; the next success clears it.
 GROK_NO_CREDIT='balance exhausted|status 402|payment required'
-GROK_NO_CREDIT_MARK="${JAMSESSION_GROK_NO_CREDIT_MARK:-${JAMSESSION_HOME:-$HOME/.agents/jamsession}/state/grok-out-of-credit}"
+GROK_ACCOUNT_SUFFIX=""
+if [ "${JAMSESSION_ACCOUNT_PROVIDER:-}" = grok ] && [ -n "${JAMSESSION_ACCOUNT_NAME:-}" ]; then
+  GROK_ACCOUNT_SUFFIX="-$JAMSESSION_ACCOUNT_NAME"
+fi
+GROK_NO_CREDIT_MARK="${JAMSESSION_GROK_NO_CREDIT_MARK:-${JAMSESSION_HOME:-$HOME/.agents/jamsession}/state/grok-out-of-credit${GROK_ACCOUNT_SUFFIX}}"
 GROK_NO_CREDIT_HOLD="${JAMSESSION_GROK_NO_CREDIT_HOLD:-3600}"
 
 GROK_NOT_AUTHENTICATED='^[[:space:]]*(error:[[:space:]]*)?(you are |you.re )?(not authenticated|not logged in|not signed in)([[:space:].!,:;]|$)'
@@ -59,11 +63,20 @@ EOF
 
 which_transcript() {
   jamsession_validate_which "$@"
-  local root="$HOME/.grok/sessions" path=""
+  local grok_home="${GROK_HOME:-$HOME/.grok}"
+  local root="$grok_home/sessions" path=""
   if [ -n "$JAMSESSION_WHICH_SESSION" ]; then
     path="$(jamsession_find_session_file "$root" "$JAMSESSION_WHICH_SESSION" events.jsonl)"
-    [ -n "$path" ] || jamsession_die "session '$JAMSESSION_WHICH_SESSION' was not found under $root"
-    printf 'path: %s\nformat: JSONL\nread: grok export %q\n' "$path" "$JAMSESSION_WHICH_SESSION"
+    if [ -z "$path" ] && [ -d "$grok_home/agent-host/projects" ]; then
+      path="$(find "$grok_home/agent-host/projects" -type f -path "*/agent-transcripts/$JAMSESSION_WHICH_SESSION/$JAMSESSION_WHICH_SESSION.jsonl" -print -quit 2>/dev/null)"
+    fi
+    if [ -n "$path" ]; then
+      printf 'path: %s\nformat: JSONL\nread: grok export %q\n' "$path" "$JAMSESSION_WHICH_SESSION"
+    elif [ -d "$grok_home/agent-host/sessions/$JAMSESSION_WHICH_SESSION" ]; then
+      printf 'path: %s\nformat: SQLite (agent-host)\nread: grok export %q\n' "$grok_home/agent-host/sessions/$JAMSESSION_WHICH_SESSION" "$JAMSESSION_WHICH_SESSION"
+    else
+      jamsession_die "session '$JAMSESSION_WHICH_SESSION' was not found under $grok_home"
+    fi
   else
     printf 'path: %s\nformat: per-session JSONL directories\nread: grok sessions list; grok export SESSION_ID\n' "$root"
   fi
@@ -71,8 +84,8 @@ which_transcript() {
 }
 
 session_size() {
-  local path
-  path="$(jamsession_find_session_file "$HOME/.grok/sessions" "$1" signals.json)"
+  local path grok_home="${GROK_HOME:-$HOME/.grok}"
+  path="$(jamsession_find_session_file "$grok_home/sessions" "$1" signals.json)"
   jamsession_session_size "$([ -z "$path" ] || jamsession_json_number "$(cat "$path")" contextTokensUsed)"
 }
 

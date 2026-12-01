@@ -85,6 +85,59 @@ class AdapterSessionTests(unittest.TestCase):
                 self.assertEqual(reply.returncode, 2, reply.stderr)
                 self.assertEqual(reply.stdout, "")
 
+    def test_antigravity_prints_session_id_as_soon_as_init_arrives(self):
+        with tempfile.TemporaryDirectory(prefix="jamsession-agy-stream-") as temp:
+            root = Path(temp)
+            gate = root / "release.gate"
+            binary = root / "fake-agy"
+            binary.write_text(
+                "#!" + sys.executable + "\n"
+                "import json, os, sys, time\n"
+                "if sys.argv[1:] == ['models']:\n"
+                "    print('gemini-4-neon-medium Gemini 4 Neon (Medium)')\n"
+                "    sys.exit(0)\n"
+                "print(json.dumps({'event': 'init', 'conversation_id': 'agy-live-123', 'init': {'model': 'gemini-4-neon-medium'}}), flush=True)\n"
+                "deadline = time.monotonic() + 10\n"
+                "while not os.path.exists(os.environ['AGY_GATE']) and time.monotonic() < deadline:\n"
+                "    time.sleep(0.05)\n"
+                "print(json.dumps({'event': 'result', 'result': {'conversation_id': 'agy-live-123', 'status': 'SUCCESS', 'response': 'AGY_STREAM_OK\\n', 'usage': {'total_tokens': 4321}}}), flush=True)\n"
+            )
+            binary.chmod(0o755)
+            config = root / "config"
+            config.write_text("")
+            env = dict(os.environ, HOME=temp, JAMSESSION_CONFIG=str(config),
+                       JAMSESSION_CWD=temp, JAMSESSION_ANTIGRAVITY_BIN=str(binary),
+                       JAMSESSION_ACCOUNTS=str(root / "no-accounts.toml"),
+                       JAMSESSION_USAGE_LINE="0", AGY_GATE=str(gate))
+            for name in ("JAMSESSION_HOME", "JAMSESSION_ADAPTER_DIR"):
+                env.pop(name, None)
+            proc = subprocess.Popen(
+                [str(ROOT / "jamsession"), "run", "antigravity", "new", "gemini-4-neon", "medium", "edit", "hello"],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                seen_session = False
+                stderr_lines = []
+                while True:
+                    line = proc.stderr.readline()
+                    if not line:
+                        break
+                    stderr_lines.append(line)
+                    if line.strip() == "session: agy-live-123":
+                        seen_session = True
+                        # Prove the session line arrived while agy is still running (before the gate exists).
+                        self.assertIsNone(proc.poll())
+                        gate.write_text("go\n")
+                out, _ = proc.communicate(timeout=10)
+            finally:
+                if proc.poll() is None:
+                    gate.write_text("go\n")
+                    proc.kill()
+            self.assertTrue(seen_session, "".join(stderr_lines))
+            self.assertEqual(proc.returncode, 0, "".join(stderr_lines))
+            self.assertEqual(out, "AGY_STREAM_OK\n")
+            self.assertIn("session-size: 4321 tokens", "".join(stderr_lines))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,7 @@ class HookHarness(unittest.TestCase):
         (self.project / "sub").mkdir()
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("JAMSESSION_", "CLAUDE_", "COPILOT_", "CURSOR_"))
-                    and k not in ("CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")}
+                    and k not in ("CODEX_HOME", "GROK_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")}
         self.env.update(HOME=str(self.home), JAMSESSION_CONFIG=str(self.root / "none.conf"),
                         JAMSESSION_ACCOUNTS=str(self.root / "none.toml"),
                         JAMSESSION_SESSION_ACCOUNTS=str(self.root / "none.json"))
@@ -454,6 +454,53 @@ for line in sys.stdin:
                       / "agent-transcripts" / grok_session / f"{grok_session}.jsonl")
         got = self.hook(grok_session, transcript)
         self.assertIn("FALCON-GROK", got)
+        self.assertEqual(self.notes(), [])
+
+    def test_grok_multiple_homes_install_deliver_and_lookup(self):
+        accounts = self.home / ".agents" / "jamsession" / "accounts.toml"
+        accounts.parent.mkdir(parents=True, exist_ok=True)
+        accounts.write_text(
+            '[grok.heavy]\nenv = { GROK_HOME = "~/.grok" }\n\n'
+            '[grok.cursor]\nenv = { GROK_HOME = "~/.grok-cursor" }\n'
+        )
+        self.env["JAMSESSION_ACCOUNTS"] = str(accounts)
+        (self.home / ".grok").mkdir(parents=True, exist_ok=True)
+        cursor_home = self.home / ".grok-cursor"
+        grok_session = "77777777-8888-4999-aaaa-bbbbbbbbbbbb"
+        ah_dir = cursor_home / "agent-host" / "sessions" / grok_session
+        ah_dir.mkdir(parents=True)
+        (ah_dir / "meta.json").write_text(json.dumps({
+            "sessionId": grok_session,
+            "workspacePaths": [str(self.project)],
+        }) + "\n")
+
+        # Even if ~/.grok has the hook, ~/.grok-cursor without the hook is refused.
+        default_hook = self.home / ".grok" / "hooks" / "jamsession-inbox.json"
+        default_hook.parent.mkdir(parents=True, exist_ok=True)
+        default_hook.write_text(json.dumps({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "jamsession_hooks.py run"}]}]}}))
+        refused = self.run_cli("message", "grok:cursor", grok_session, "hello")
+        self.assertEqual(refused.returncode, 3)
+        self.assertIn(".grok-cursor/hooks/jamsession-inbox.json", refused.stderr)
+
+        # `known` discovers the session across GROK_HOME accounts.
+        found = self.run_cli(command=["python3", HELPER, "known", grok_session])
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertIn("grok\t", found.stdout)
+        self.assertIn(".grok-cursor", found.stdout)
+
+        # `hooks install` wires ~/.grok-cursor/hooks/jamsession-inbox.json, and delivery succeeds.
+        installed = self.run_cli("hooks", "install", str(self.project))
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertTrue((cursor_home / "hooks" / "jamsession-inbox.json").is_file())
+        sent = self.run_cli("message", "grok:cursor", grok_session, "codeword CURSOR-GROK")
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertEqual(len(self.notes()), 1)
+
+        self.use_cli_on_path()
+        transcript = (cursor_home / "agent-host" / "projects" / "p"
+                      / "agent-transcripts" / grok_session / f"{grok_session}.jsonl")
+        got = self.hook(grok_session, transcript)
+        self.assertIn("CURSOR-GROK", got)
         self.assertEqual(self.notes(), [])
 
     def test_cursor_install_deliver_and_post_tool_use_additional_context(self):

@@ -1333,5 +1333,208 @@ class BareProviderWarningTests(AccountHarness):
         self.assertEqual(self.launches(), ["run work"])
 
 
+class GrokAccountTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="jamsession-grok-accounts-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "home"
+        self.heavy_home = self.home / ".grok"
+        self.cursor_home = self.home / ".grok-cursor"
+        self.heavy_home.mkdir(parents=True)
+        self.cursor_home.mkdir(parents=True)
+        self.accounts_path = self.root / "accounts.toml"
+        self.sessions = self.root / "session-accounts.json"
+        self.spend = self.root / "spend.json"
+        self.usage_cache = self.root / "usage-cache.json"
+        self.config = self.root / "jamsession.conf"
+        self.config.write_text("")
+        self.state_home = self.root / "js-home"
+        self.state_home.mkdir()
+        self.grok_log = self.root / "grok.log"
+        self.fake_grok = self.root / "fake-grok"
+        self.fake_grok.write_text(
+            "#!" + sys.executable + "\n"
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "gh = os.environ.get('GROK_HOME', '')\n"
+            "with open(os.environ['GROK_LOG'], 'a') as f:\n"
+            "    f.write(json.dumps({'argv': args, 'grok_home': gh, 'xai_key': os.environ.get('XAI_API_KEY', ''), 'unify': os.environ.get('GROK_UNIFY_ASK', '')}) + '\\n')\n"
+            "if args == ['--version']:\n"
+            "    print('2.0.5')\n"
+            "    sys.exit(0)\n"
+            "if args == ['models']:\n"
+            "    if gh.endswith('.grok-cursor'):\n"
+            "        if os.environ.get('FAKE_CURSOR_LOGGED_OUT') == '1':\n"
+            "            print('You are not authenticated.')\n"
+            "            sys.exit(0)\n"
+            "        print('You are logged in with cursor.com.')\n"
+            "    else:\n"
+            "        print('You are logged in with grok.com.')\n"
+            "    print('* grok-4.7 (default)')\n"
+            "    sys.exit(0)\n"
+            "if args == ['usage', '--json']:\n"
+            "    if gh.endswith('.grok-cursor'):\n"
+            "        used = float(os.environ.get('FAKE_CURSOR_USED', '20'))\n"
+            "        print(json.dumps({'status': 'ok', 'plan': 'Ultra', 'period': 'monthly', 'usedPercent': used, 'resetsAt': '2026-12-21T01:58:48Z'}))\n"
+            "    else:\n"
+            "        used = float(os.environ.get('FAKE_HEAVY_USED', '40'))\n"
+            "        print(json.dumps({'status': 'ok', 'plan': 'SuperHeavy', 'period': 'monthly', 'usedPercent': used, 'resetsAt': '2026-12-25T00:00:00Z'}))\n"
+            "    sys.exit(0)\n"
+            "if os.environ.get('FAKE_HEAVY_402') == '1' and not gh.endswith('.grok-cursor'):\n"
+            "    sys.stderr.write('Error: status 402 balance exhausted\\n')\n"
+            "    sys.exit(1)\n"
+            "print(f'GROK_HOME={gh} XAI_API_KEY={os.environ.get(\"XAI_API_KEY\", \"\")} UNIFY={os.environ.get(\"GROK_UNIFY_ASK\", \"\")}')\n"
+        )
+        self.fake_grok.chmod(0o755)
+        self.accounts_path.write_text(
+            "[grok.heavy]\n"
+            "min_usage = 5\n"
+            'env = { GROK_HOME = "~/.grok" }\n\n'
+            "[grok.cursor]\n"
+            "min_usage = 5\n"
+            'env = { GROK_HOME = "~/.grok-cursor" }\n'
+        )
+        self.env = os.environ.copy()
+        for key in ("JAMSESSION_HOME", "JAMSESSION_ADAPTER_DIR", "JAMSESSION_GROK_ACCOUNT",
+                    "JAMSESSION_GROK_NO_CREDIT_MARK", "GROK_HOME", "XAI_API_KEY",
+                    "JAMSESSION_USAGE_JSON", "JAMSESSION_USAGE_FIXTURE_DIR"):
+            self.env.pop(key, None)
+        self.env.update(
+            HOME=str(self.home),
+            JAMSESSION_CONFIG=str(self.config),
+            JAMSESSION_ACCOUNTS=str(self.accounts_path),
+            JAMSESSION_SESSION_ACCOUNTS=str(self.sessions),
+            JAMSESSION_SPEND=str(self.spend),
+            JAMSESSION_USAGE_CACHE=str(self.usage_cache),
+            JAMSESSION_USAGE_REFRESH="0",
+            JAMSESSION_GROK_BIN=str(self.fake_grok),
+            JAMSESSION_ADAPTER_DIR=str(ROOT / "adapters"),
+            JAMSESSION_HOME=str(self.state_home),
+            GROK_LOG=str(self.grok_log),
+            XAI_API_KEY="leaked-api-key",
+            GROK_HOME="/ambient/grok",
+        )
+
+    def jam(self, *args, extra=None):
+        env = dict(self.env, **(extra or {}))
+        return subprocess.run([str(ROOT / "jamsession"), *args], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_grok_accounts_usage_status_failover_and_credit_isolation(self):
+        # 1. Each Grok account gets its own GROK_HOME and drops inherited XAI_API_KEY / GROK_HOME.
+        heavy = self.jam("run", "grok:heavy", "new", "grok-4.7", "high", "edit", "hi")
+        self.assertEqual(heavy.returncode, 0, heavy.stderr)
+        self.assertIn(f"GROK_HOME={self.heavy_home} XAI_API_KEY= UNIFY=0", heavy.stdout)
+        cursor = self.jam("run", "grok:cursor", "new", "grok-4.7", "high", "edit", "hi")
+        self.assertEqual(cursor.returncode, 0, cursor.stderr)
+        self.assertIn(f"GROK_HOME={self.cursor_home} XAI_API_KEY= UNIFY=0", cursor.stdout)
+
+        # 2. Usage reads both Grok accounts via non-TUI `grok usage --json` (never --fullscreen).
+        self.grok_log.write_text("")
+        usage = self.jam("usage", "grok", "--json")
+        self.assertEqual(usage.returncode, 0, usage.stderr)
+        report = json.loads(usage.stdout)
+        rows = {(r["agent"], r.get("account")): r for r in report["providers"]}
+        self.assertEqual(rows[("grok", "heavy")]["windows"][0]["remaining_percent"], 60)
+        self.assertEqual(rows[("grok", "cursor")]["windows"][0]["remaining_percent"], 80)
+        calls = [json.loads(line) for line in self.grok_log.read_text().splitlines()]
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertEqual(call["argv"], ["usage", "--json"])
+            self.assertEqual(call["unify"], "0")
+            self.assertEqual(call["xai_key"], "")
+        self.assertEqual([c["grok_home"] for c in calls], [str(self.heavy_home), str(self.cursor_home)])
+
+        # Single-account usage update preserves the other account in the cache.
+        single = self.jam("usage", "grok:heavy", "--json", extra={"FAKE_HEAVY_USED": "50"})
+        self.assertEqual(single.returncode, 0, single.stderr)
+        cached = json.loads(self.usage_cache.read_text())
+        cached_map = {(r["agent"], r.get("account")): r for r in cached["providers"]}
+        self.assertEqual(cached_map[("grok", "heavy")]["windows"][0]["remaining_percent"], 50)
+        self.assertEqual(cached_map[("grok", "cursor")]["windows"][0]["remaining_percent"], 80)
+
+        # 3. `status grok` and `doctor grok` report both grok:heavy and grok:cursor.
+        status = self.jam("status", "grok")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("grok:heavy:", status.stdout)
+        self.assertIn("grok:cursor:", status.stdout)
+        self.assertIn("grok/heavy", status.stdout)
+        self.assertIn("grok/cursor", status.stdout)
+
+        # When grok:cursor is logged out, status grok shows heavy ready and cursor rejected.
+        partial = self.jam("status", "grok", extra={"FAKE_CURSOR_LOGGED_OUT": "1"})
+        self.assertNotEqual(partial.returncode, 0)
+        self.assertIn("grok:heavy:", partial.stdout)
+        self.assertIn("grok:cursor:", partial.stdout)
+        self.assertIn("rejected by grok models", partial.stderr)
+
+        # 4. Failover order: heavy first; when heavy is below min_usage=5, skips to cursor.
+        tiers = self.root / "tiers.toml"
+        tiers.write_text(
+            'tiers = [{ name = "E", models = ["grok"] }]\n\n'
+            '[model.grok]\n'
+            'via = [{ harness = "grok", id = "grok-4.7" }]\n'
+        )
+        low_heavy = self.root / "low-heavy.json"
+        low_heavy.write_text(json.dumps({"providers": [
+            {"agent": "grok", "account": "heavy", "status": "ok", "windows": [
+                {"bucket_id": "monthly", "label": "Monthly limit", "remaining_percent": 3, "window_minutes": 43200}]},
+            {"agent": "grok", "account": "cursor", "status": "ok", "windows": [
+                {"bucket_id": "monthly", "label": "Monthly limit", "remaining_percent": 80, "window_minutes": 43200}]},
+        ]}))
+        fail = self.jam("run", "--failover", "grok", "new", "grok-4.7", "high", "edit", "hi", extra={
+            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_USAGE_JSON": str(low_heavy),
+            "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
+        })
+        self.assertEqual(fail.returncode, 0, fail.stderr)
+        self.assertIn(f"GROK_HOME={self.cursor_home}", fail.stdout)
+        self.assertIn("ran: provider=grok:cursor", fail.stderr)
+
+        # 5. HTTP 402 on grok:heavy marks ONLY heavy out-of-credit and fails over to grok:cursor.
+        ok_usage = self.root / "ok-usage.json"
+        ok_usage.write_text(json.dumps({"providers": [
+            {"agent": "grok", "account": "heavy", "status": "ok", "windows": [
+                {"bucket_id": "monthly", "label": "Monthly limit", "remaining_percent": 80, "window_minutes": 43200}]},
+            {"agent": "grok", "account": "cursor", "status": "ok", "windows": [
+                {"bucket_id": "monthly", "label": "Monthly limit", "remaining_percent": 80, "window_minutes": 43200}]},
+        ]}))
+        credit_fail = self.jam("run", "--failover", "grok", "new", "grok-4.7", "high", "edit", "hi", extra={
+            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_USAGE_JSON": str(ok_usage),
+            "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
+            "FAKE_HEAVY_402": "1",
+        })
+        self.assertEqual(credit_fail.returncode, 0, credit_fail.stderr)
+        self.assertIn(f"GROK_HOME={self.cursor_home}", credit_fail.stdout)
+        self.assertIn("ran: provider=grok:cursor", credit_fail.stderr)
+        self.assertTrue((self.state_home / "state" / "grok-out-of-credit-heavy").is_file())
+        self.assertFalse((self.state_home / "state" / "grok-out-of-credit-cursor").exists())
+
+    def test_accounts_add_grok_and_recall_across_grok_homes(self):
+        added = self.jam("accounts", "add", "grok", "extra")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        self.assertEqual(added.stdout.strip(), "GROK_HOME=~/.grok-extra grok login")
+        extra_home = self.home / ".grok-extra"
+        self.assertTrue(extra_home.is_dir())
+        self.assertEqual(extra_home.stat().st_mode & 0o777, 0o700)
+        self.assertIn("unify_ask = false", (extra_home / "config.toml").read_text())
+        self.assertTrue((extra_home / "hooks" / "jamsession-inbox.json").is_file())
+        self.assertIn("[grok.extra]", self.accounts_path.read_text())
+
+        # `which grok:cursor` and `recall grok` find transcripts under ~/.grok-cursor.
+        sid = "cursor-grok-session-1"
+        tdir = self.cursor_home / "agent-host" / "projects" / "proj" / "agent-transcripts" / sid
+        tdir.mkdir(parents=True)
+        (tdir / f"{sid}.jsonl").write_text(json.dumps({"role": "assistant", "text": "needle-in-cursor-grok"}) + "\n")
+        which = self.jam("which", "grok:cursor", sid)
+        self.assertEqual(which.returncode, 0, which.stderr)
+        self.assertIn(str(tdir / f"{sid}.jsonl"), which.stdout)
+        recalled = self.jam("recall", "grok", sid, "needle-in-cursor-grok")
+        self.assertEqual(recalled.returncode, 0, recalled.stderr)
+        self.assertIn("needle-in-cursor-grok", recalled.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
