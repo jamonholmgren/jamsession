@@ -968,21 +968,27 @@ run_command env JAMSESSION_USAGE_TIMEOUT=6 JAMSESSION_MUSE_BIN="$MUSE_USAGE_TUI"
 check "Muse status keeps readiness when quota is missing" test "$status" -eq 0
 check "Muse status explains missing quota without inventing a balance" contains "$stdout_file" 'session tokens are not quota'
 
-GROK_USAGE_TUI="$TEMP_ROOT/grok-usage-tui"
-cat >"$GROK_USAGE_TUI" <<'EOF'
+GROK_USAGE_CLI="$TEMP_ROOT/grok-usage-cli"
+cat >"$GROK_USAGE_CLI" <<'EOF'
 #!/usr/bin/env python3
+import json
+import os
 import sys
-import time
-sys.stdin.read(7)
-sys.stdout.write('\033[2J\033[9;24HWeekly \033[9;33Himit (SuperGrok Heavy)\033[11;24H████░░░░░░ 14%\033[12;24HResets: September 13, 22:12')
-sys.stdout.flush()
-time.sleep(30)
+assert sys.argv[1:] == ['usage', '--json'], sys.argv
+assert os.environ.get('GROK_UNIFY_ASK') == '0', os.environ.get('GROK_UNIFY_ASK')
+print(json.dumps({
+    'status': 'ok',
+    'plan': 'Team',
+    'period': 'monthly',
+    'usedPercent': 14,
+    'resetsAt': '2026-12-06T20:43:34Z',
+}))
 EOF
-chmod 755 "$GROK_USAGE_TUI"
-run_command env JAMSESSION_GROK_BIN="$GROK_USAGE_TUI" "$ROOT/jamsession" usage grok --json
-check "Grok usage renders its cursor-addressed modal" contains "$stdout_file" '"agent":"grok","status":"ok"'
-check "Grok usage reads the modal percentage" contains "$stdout_file" '"remaining_percent":86'
-check "Grok usage reads the modal reset" contains "$stdout_file" '"reset_display":"September 13, 22:12"'
+chmod 755 "$GROK_USAGE_CLI"
+run_command env JAMSESSION_GROK_BIN="$GROK_USAGE_CLI" "$ROOT/jamsession" usage grok --json
+check "Grok usage reads native non-TUI JSON with unify suppressed" contains "$stdout_file" '"agent":"grok","status":"ok"'
+check "Grok usage reads the reported percentage" contains "$stdout_file" '"remaining_percent":86'
+check "Grok usage reads the reported reset" contains "$stdout_file" '"reset_display":"2026-12-06T20:43:34Z"'
 
 COPILOT_USAGE_TUI="$TEMP_ROOT/copilot-usage-tui"
 cat >"$COPILOT_USAGE_TUI" <<'EOF'

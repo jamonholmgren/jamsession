@@ -6,6 +6,7 @@ ADAPTER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_jamsession_adapter_common
 source "$ADAPTER_DIR/_jamsession_adapter_common"
 jamsession_adapter_setup grok grok JAMSESSION_GROK_BIN
+export GROK_UNIFY_ASK="${GROK_UNIFY_ASK:-0}"
 
 # A spent Grok Build balance (HTTP 402) is a refusal, remembered for an hour so
 # failover skips Grok without paying a failed launch; the next success clears it.

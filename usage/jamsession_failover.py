@@ -444,7 +444,7 @@ def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tupl
     ages = [time.time() - float(item) if isinstance(item, (int, float)) and not isinstance(item, bool)
             else usage.age for item in checked]
     age = max((item for item in ages if item is not None), default=None) if rows else None
-    if age is not None and age >= accounts.USAGE_TTL_SECONDS:
+    if age is not None and age >= accounts.usage_ttl(candidate.provider):
         accounts.refresh_usage_in_background(candidate.provider)  # lock-guarded; never waits
     if age is None or age >= BALANCE_MAX_AGE:
         return 1, 0.0
@@ -609,7 +609,7 @@ def tag_archetype(candidates: list[Candidate], name: str) -> list[Candidate]:
 
 def usage_snapshot() -> "Usage":
     """Usage already on disk. This never launches a provider or `jamsession usage`."""
-    usage = Usage(os.environ.get("JAMSESSION_CLI", "jamsession"))
+    usage = Usage(os.environ.get("JAMSESSION_CLI", "jamsession"), live=False)
     usage.report = {}
     raw = os.environ.get("JAMSESSION_USAGE_JSON")
     path = Path(raw) if raw else accounts.usage_cache_path()
@@ -862,11 +862,13 @@ def _split_json_objects(raw: str) -> list[str]:
 # --- usage -----------------------------------------------------------------
 
 class Usage:
-    """`jamsession usage --json`, read once and only if a fallback needs it."""
+    """Cached or per-provider `jamsession usage <provider> --json`, read only for providers checked."""
 
-    def __init__(self, cli: str):
+    def __init__(self, cli: str, *, live: bool = True):
         self.cli, self.report = cli, None
+        self.live = live
         self.age: float | None = None  # seconds since a snapshot file was written
+        self._provider_rows: dict[str, list[dict]] = {}
 
     def load(self) -> dict:
         if self.report is None:
@@ -874,14 +876,55 @@ class Usage:
             try:
                 if os.environ.get("JAMSESSION_USAGE_JSON"):
                     text = Path(os.environ["JAMSESSION_USAGE_JSON"]).read_text(encoding="utf-8")
-                else:
-                    print("failover: reading usage to skip low pools", file=sys.stderr)
-                    text = subprocess.run([self.cli, "usage", "--json"], capture_output=True, text=True,
-                                          timeout=120).stdout
-                self.report = json.loads(text)
-            except (OSError, ValueError, subprocess.SubprocessError):
+                    self.report = json.loads(text)
+            except (OSError, ValueError):
                 print("failover: usage unreadable; treating every pool as available", file=sys.stderr)
         return self.report
+
+    @staticmethod
+    def _cached_provider_rows(provider: str) -> list[dict] | None:
+        path = accounts.usage_cache_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            mtime = path.stat().st_mtime
+        except (OSError, ValueError, UnicodeError):
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("providers"), list):
+            return None
+        matched = [row for row in data["providers"] if isinstance(row, dict) and row.get("agent") == provider]
+        if not matched:
+            return None
+        ttl = accounts.usage_ttl(provider)
+        now = time.time()
+        for row in matched:
+            checked = row.get("checked_at")
+            stamp = float(checked) if isinstance(checked, (int, float)) and not isinstance(checked, bool) else mtime
+            if now - stamp >= ttl:
+                return None
+        return matched
+
+    def _provider(self, provider: str) -> list[dict]:
+        if not self.live or os.environ.get("JAMSESSION_USAGE_JSON"):
+            return [row for row in self.load().get("providers", [])
+                    if isinstance(row, dict) and row.get("agent") == provider]
+        if provider in self._provider_rows:
+            return self._provider_rows[provider]
+        cached = self._cached_provider_rows(provider)
+        if cached is not None:
+            self._provider_rows[provider] = cached
+            return cached
+        fetched: list[dict] = []
+        try:
+            print(f"failover: reading {provider} usage to skip low pools", file=sys.stderr)
+            text = subprocess.run([self.cli, "usage", provider, "--json"], capture_output=True, text=True,
+                                  timeout=120).stdout
+            data = json.loads(text)
+            if isinstance(data, dict) and isinstance(data.get("providers"), list):
+                fetched = [row for row in data["providers"] if isinstance(row, dict) and row.get("agent") == provider]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            print(f"failover: {provider} usage unreadable; treating pool as available", file=sys.stderr)
+        self._provider_rows[provider] = fetched
+        return fetched
 
     def lowest(self, provider: str, account: str = "") -> float | None:
         """Remaining percent of the longest window; None when unread or only short.
@@ -894,8 +937,7 @@ class Usage:
 
     def rows(self, provider: str, account: str = "") -> list[dict]:
         """This pool's readable usage rows; an empty account is the default account (or the untagged row)."""
-        rows = [row for row in self.load().get("providers", [])
-                if isinstance(row, dict) and row.get("agent") == provider and row.get("status") == "ok"]
+        rows = [row for row in self._provider(provider) if row.get("status") == "ok"]
         if account:
             return [row for row in rows if (row.get("account") or "") == account]
         default = accounts.default_account(provider)

@@ -237,6 +237,7 @@ def command(provider: str, binary: str, directory: str) -> tuple[list[str], dict
     if provider == "grok":
         environment["TERM"] = "xterm-256color"
         environment["COLORTERM"] = "truecolor"
+        environment["GROK_UNIFY_ASK"] = "0"
         return [binary, "--fullscreen", "--no-alt-screen"], environment
     if provider == "claude-models":
         environment["TERM"] = "xterm-256color"
@@ -366,6 +367,62 @@ def antigravity_usage(binary: str, timeout: int) -> int:
             stop_process(process)
 
 
+def grok_usage_text(payload: dict) -> str | None:
+    """Format `grok usage --json` output into the shared usage lines."""
+    if not isinstance(payload, dict) or payload.get("status") != "ok":
+        return None
+    period = payload.get("period")
+    if period == "weekly":
+        heading = "Weekly limit"
+    elif period == "monthly":
+        heading = "Monthly limit"
+    else:
+        return None
+    plan = payload.get("plan")
+    if isinstance(plan, str) and plan.strip():
+        heading = f"{heading} ({plan.strip()})"
+    used = payload.get("usedPercent")
+    if type(used) not in (int, float) or not math.isfinite(used) or not 0 <= used <= 100:
+        return None
+    reset = payload.get("resetsAt")
+    reset_text = reset.strip() if isinstance(reset, str) and reset.strip() else "not exposed"
+    return "\n".join((heading, f"{Decimal(str(used)):f}% used", f"Resets: {reset_text}"))
+
+
+def grok_usage(binary: str, timeout: int) -> int:
+    """Read Grok's plan quota via `grok usage --json`, never launching the TUI."""
+    environment = os.environ.copy()
+    environment["GROK_UNIFY_ASK"] = "0"
+    with tempfile.TemporaryDirectory(prefix="jamsession-grok-usage-") as directory:
+        process = subprocess.Popen(
+            [binary, "usage", "--json"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=directory,
+            env=environment,
+            text=True,
+        )
+        try:
+            try:
+                output, _ = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return 1
+            if process.returncode != 0:
+                return 1
+            try:
+                payload = json.loads(output)
+            except ValueError:
+                return 1
+            result = grok_usage_text(payload)
+            if result:
+                print(result)
+                return 0
+            return 1
+        finally:
+            stop_process(process)
+
+
 def main() -> int:
     if len(sys.argv) != 4 or sys.argv[1] not in {"grok", "copilot", "claude-models", "devin", "muse", "antigravity"}:
         return 2
@@ -374,6 +431,11 @@ def main() -> int:
         timeout = max(1, int(sys.argv[3]))
     except ValueError:
         return 2
+    if provider == "grok":
+        try:
+            return grok_usage(binary, timeout)
+        except OSError:
+            return 1
     if provider == "antigravity":
         try:
             return antigravity_usage(binary, timeout)

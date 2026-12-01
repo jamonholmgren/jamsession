@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -665,6 +666,133 @@ class FailoverRunTests(unittest.TestCase):
         panel, _calls = self.run_helper({}, "route", "review")
         self.assertEqual(panel.returncode, 2, panel.stderr)
         self.assertIn("unknown archetype 'missing'", panel.stderr)
+
+    def test_live_usage_probes_only_checked_provider_and_respects_grok_cache(self):
+        root = Path(self.temp.name)
+        cache = root / "usage-cache.json"
+        grok_log = root / "grok-calls.log"
+        fake_grok = root / "fake-grok"
+        fake_grok.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "with open(os.environ['GROK_LOG'], 'a') as fh:\n"
+            "    fh.write(json.dumps({'argv': sys.argv[1:], 'unify': os.environ.get('GROK_UNIFY_ASK')}) + '\\n')\n"
+            "if sys.argv[1:3] == ['usage', '--json']:\n"
+            "    print(json.dumps({'status': 'ok', 'plan': 'Team', 'period': 'monthly', 'usedPercent': 10, 'resetsAt': '2026-12-06T20:43:34Z'}))\n"
+            "    sys.exit(0)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        fake_grok.chmod(0o755)
+        usage_cli = root / "jamsession-live"
+        usage_cli.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, subprocess, sys\n"
+            "args = sys.argv[1:]\n"
+            "if args and args[0] == 'usage':\n"
+            "    with open(os.environ['FAKE_CALLS'], 'a') as fh:\n"
+            "        fh.write(json.dumps(args) + '\\n')\n"
+            "    proc = subprocess.run([os.environ['REAL_USAGE'], *args[1:]], capture_output=True, text=True)\n"
+            "    sys.stdout.write(proc.stdout)\n"
+            "    sys.stderr.write(proc.stderr)\n"
+            "    sys.exit(proc.returncode)\n"
+            "stdin = sys.stdin.read()\n"
+            "with open(os.environ['FAKE_CALLS'], 'a') as fh:\n"
+            "    fh.write(json.dumps(args + [stdin]) + '\\n')\n"
+            "sys.stdout.write('ok')\n",
+            encoding="utf-8",
+        )
+        usage_cli.chmod(0o755)
+        self.routes.write_text(
+            "[route.lead]\n"
+            'rungs = [{ provider = "codex", model = "gpt-6.1-sol", effort = "high" }]\n'
+            "[route.grok_only]\n"
+            'rungs = [{ provider = "grok", model = "grok-4.7", effort = "high" }]\n',
+            encoding="utf-8",
+        )
+
+        def run_live(route_name):
+            env = dict(
+                os.environ,
+                JAMSESSION_CLI=str(usage_cli),
+                REAL_USAGE=str(ROOT / "usage" / "jamsession_usage"),
+                FAKE_CALLS=str(self.calls),
+                GROK_LOG=str(grok_log),
+                JAMSESSION_GROK_BIN=str(fake_grok),
+                JAMSESSION_CODEX_BIN=str(root / "no-codex"),
+                JAMSESSION_USAGE_TIMEOUT="5",
+                JAMSESSION_TIERS=str(ROOT / "tiers.toml"),
+                JAMSESSION_ROUTES=str(self.routes),
+                JAMSESSION_ADAPTER_DIR=str(self.adapters),
+                JAMSESSION_LATEST_CACHE=str(root / "latest.json"),
+                JAMSESSION_ACCOUNTS=str(root / "no-accounts.toml"),
+                JAMSESSION_SESSION_ACCOUNTS=str(root / "no-sessions.json"),
+                JAMSESSION_SPEND=str(root / "no-spend.json"),
+                JAMSESSION_USAGE_CACHE=str(cache),
+                JAMSESSION_ROUTE_SESSIONS=str(root / "route-sessions"),
+            )
+            env.pop("JAMSESSION_USAGE_JSON", None)
+            env.pop("JAMSESSION_USAGE_TTL", None)
+            return subprocess.run(
+                [sys.executable, str(ROOT / "usage" / "jamsession_failover.py"),
+                 "run", "--route", route_name, "new", "edit", "ping"],
+                env=env, capture_output=True, text=True, timeout=30,
+            )
+
+        # 1. A non-Grok route with an empty cache probes ONLY its provider, never all providers or Grok.
+        reply = run_live("lead")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        self.assertEqual([call for call in calls if call[0] == "usage"], [["usage", "codex", "--json"]])
+        self.assertFalse(grok_log.exists())
+
+        # 1b. With fresh cached codex usage, the non-Grok route never probes usage at all.
+        self.calls.unlink()
+        cache.write_text(json.dumps({
+            "schema_version": 1, "status": "complete",
+            "providers": [{"agent": "codex", "status": "ok", "checked_at": int(time.time()),
+                           "windows": [{"remaining_percent": 80, "window_minutes": 10080}]}],
+        }), encoding="utf-8")
+        reply = run_live("lead")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        self.assertFalse(any(call[0] == "usage" for call in calls), calls)
+        self.assertFalse(grok_log.exists())
+
+        # 2. A Grok route with no cached Grok row probes ONLY grok via non-TUI `grok usage --json`.
+        self.calls.unlink()
+        reply = run_live("grok_only")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        usage_calls = [call for call in calls if call[0] == "usage"]
+        self.assertEqual(usage_calls, [["usage", "grok", "--json"]])
+        grok_calls = [json.loads(line) for line in grok_log.read_text().splitlines()]
+        self.assertEqual(len(grok_calls), 1)
+        self.assertEqual(grok_calls[0]["argv"], ["usage", "--json"])
+        self.assertEqual(grok_calls[0]["unify"], "0")
+        self.assertNotIn("--fullscreen", grok_calls[0]["argv"])
+
+        # 3. A second Grok route run within the 1-hour cache window does not probe Grok again.
+        self.calls.unlink()
+        reply = run_live("grok_only")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        self.assertFalse(any(call[0] == "usage" for call in calls), calls)
+        grok_calls = [json.loads(line) for line in grok_log.read_text().splitlines()]
+        self.assertEqual(len(grok_calls), 1)
+
+        # 4. Once the cached Grok row ages past 1 hour, one new non-TUI probe runs.
+        stored = json.loads(cache.read_text(encoding="utf-8"))
+        for row in stored["providers"]:
+            if row.get("agent") == "grok":
+                row["checked_at"] = int(time.time()) - 3700
+        cache.write_text(json.dumps(stored), encoding="utf-8")
+        self.calls.unlink()
+        reply = run_live("grok_only")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        grok_calls = [json.loads(line) for line in grok_log.read_text().splitlines()]
+        self.assertEqual(len(grok_calls), 2)
+        self.assertEqual(grok_calls[1]["argv"], ["usage", "--json"])
 
 
 if __name__ == "__main__":

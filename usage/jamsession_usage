@@ -130,7 +130,7 @@ known_window_minutes() {
   case "$1" in
     current_session) printf '300' ;;
     weekly|weekly_all|weekly_fable|subscription_weekly) printf '10080' ;;
-    monthly_included|monthly_auto|monthly_api|monthly_credits|monthly_premium|monthly_plan) printf '43200' ;;
+    monthly|monthly_included|monthly_auto|monthly_api|monthly_credits|monthly_premium|monthly_plan) printf '43200' ;;
     *) printf '' ;;
   esac
 }
@@ -333,6 +333,7 @@ text_windows() {
       *"Auto"*) heading="monthly_auto|Monthly Auto" ;;
       *"API"*) heading="monthly_api|Monthly API" ;;
       *"Weekly limit"*) heading="weekly|Weekly limit" ;;
+      *"Monthly limit"*) heading="monthly|Monthly limit" ;;
       *"AI credits"*) heading="monthly_credits|Monthly AI credits" ;;
       *"premium requests"*) heading="monthly_premium|Monthly premium requests" ;;
       'Subscription ('*) heading="subscription|$line" ;;

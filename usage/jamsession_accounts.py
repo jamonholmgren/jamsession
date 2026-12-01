@@ -557,7 +557,21 @@ def cached_weekly_remaining(provider: str, account: str) -> float | None:
 
 
 USAGE_TTL_SECONDS = 1800
+GROK_USAGE_TTL_SECONDS = 3600
 REFRESH_LOCK_SECONDS = 300
+
+
+def usage_ttl(provider: str = "") -> float:
+    """Cache freshness window in seconds for a provider's usage row."""
+    raw = os.environ.get("JAMSESSION_USAGE_TTL")
+    if raw is not None:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    if provider and canonical(provider) == "grok":
+        return float(max(USAGE_TTL_SECONDS, GROK_USAGE_TTL_SECONDS))
+    return float(USAGE_TTL_SECONDS)
 
 
 def _cached_row(provider: str, account: str) -> dict | None:
@@ -650,10 +664,7 @@ def launch_usage(provider: str, account: str) -> str:
         return f"usage: {label} {money(spent)} of {money(item.monthly_budget_usd)} this month"
     row = _cached_row(provider, account)
     age = _row_age(row)
-    try:
-        ttl = float(os.environ.get("JAMSESSION_USAGE_TTL", USAGE_TTL_SECONDS))
-    except ValueError:
-        ttl = USAGE_TTL_SECONDS
+    ttl = usage_ttl(provider)
     refreshing = (age is None or age >= ttl) and refresh_usage_in_background(provider)
     tail = "; refreshing" if refreshing else ""
     if row is None:

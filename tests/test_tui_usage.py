@@ -53,6 +53,68 @@ class AntigravityQuotaTests(unittest.TestCase):
         stop.assert_called_once_with(process)
 
 
+class GrokQuotaTests(unittest.TestCase):
+    def test_monthly_and_weekly_json_format_cleanly(self):
+        monthly = reader.grok_usage_text({
+            "status": "ok",
+            "plan": "Team",
+            "period": "monthly",
+            "usedPercent": 0.04,
+            "resetsAt": "2026-12-06T20:43:34Z",
+        })
+        self.assertEqual(monthly, "Monthly limit (Team)\n0.04% used\nResets: 2026-12-06T20:43:34Z")
+        weekly = reader.grok_usage_text({
+            "status": "ok",
+            "plan": "Pro",
+            "period": "weekly",
+            "usedPercent": 35,
+        })
+        self.assertEqual(weekly, "Weekly limit (Pro)\n35% used\nResets: not exposed")
+
+    def test_non_ok_or_invalid_grok_payload_is_not_reported(self):
+        for payload in (
+            {"status": "managedByTeam"},
+            {"status": "apiKey"},
+            {"status": "ok", "period": "monthly", "usedPercent": 101},
+            {"status": "ok", "period": "daily", "usedPercent": 10},
+            {"status": "ok", "period": "monthly", "usedPercent": True},
+        ):
+            self.assertIsNone(reader.grok_usage_text(payload))
+
+    def test_grok_usage_runs_headless_cli_with_unify_suppressed_and_never_opens_pty(self):
+        process = Mock(returncode=0)
+        process.communicate.return_value = (
+            '{"status":"ok","plan":"Team","period":"monthly","usedPercent":4,"resetsAt":"2026-12-06T20:43:34Z"}',
+            "",
+        )
+        stdout = io.StringIO()
+        with (
+            patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", "grok", "5"]),
+            patch.object(reader.subprocess, "Popen", return_value=process) as launch,
+            patch.object(reader.pty, "openpty", side_effect=AssertionError("must not spawn Grok TUI")),
+            patch.object(reader, "stop_process") as stop,
+            contextlib.redirect_stdout(stdout),
+        ):
+            self.assertEqual(reader.main(), 0)
+        self.assertEqual(launch.call_args.args[0], ["grok", "usage", "--json"])
+        self.assertEqual(launch.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(launch.call_args.kwargs["env"].get("GROK_UNIFY_ASK"), "0")
+        self.assertIn("Monthly limit (Team)", stdout.getvalue())
+        stop.assert_called_once_with(process)
+
+    def test_grok_usage_timeout_cleans_up_without_tui_fallback(self):
+        process = Mock()
+        process.communicate.side_effect = subprocess.TimeoutExpired("grok", 5)
+        with (
+            patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", "grok", "5"]),
+            patch.object(reader.subprocess, "Popen", return_value=process),
+            patch.object(reader.pty, "openpty", side_effect=AssertionError("must not fall back to TUI")),
+            patch.object(reader, "stop_process") as stop,
+        ):
+            self.assertEqual(reader.main(), 1)
+        stop.assert_called_once_with(process)
+
+
 class ProcessCleanupTests(unittest.TestCase):
     def test_already_exited_process_is_not_signalled(self):
         process = Mock()
