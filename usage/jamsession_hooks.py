@@ -939,6 +939,10 @@ def trust_codex_hook(cpath, project):
                     pass
 
 
+# Claude and Devin read the project's .claude hooks; the rest are user-level.
+CHECKED_PROVIDERS = ("claude", "antigravity", "codex", "grok", "cursor", "copilot", "muse")
+
+
 def wired(project, provider="claude"):
     if provider == "grok":
         files = [grok_hook_path()]
@@ -1587,11 +1591,11 @@ def main(argv):
         project = resolve_project(argv[1] if len(argv) == 2 else "")
         if command == "install":
             return install(project)
-        if wired(project):
-            print(f"hooks: wired in {project}/.claude")
-            return 0
-        print(f"hooks: not wired in {project}; run `jamsession hooks install {project}`")
-        return 1
+        states = {name: wired(project, name) for name in CHECKED_PROVIDERS}
+        print(f"hooks in {project}: " + ", ".join(f"{name} {'wired' if ok else 'NOT wired'}" for name, ok in states.items()))
+        if not all(states.values()):
+            print(f"hooks: run `jamsession hooks install {project}` to wire the rest")
+        return 0 if states["claude"] else 1
     if command == "known" and len(argv) == 2:
         found = known(argv[1])
         if not found:
