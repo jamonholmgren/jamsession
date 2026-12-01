@@ -518,7 +518,7 @@ apply_account_env() {
 main() {
   local json=0 requested="" requested_account="" spec provider account windows row
   local first=1 successes=0 failures=0 rows="" human_file account_list full_list slot label row_label width=9 saw_account=0
-  local full_count=0 only_account=""
+  local full_count=0 only_account="" helper="" warnings=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1 ;;
@@ -643,15 +643,28 @@ $requested_account
   done <"$TEMP_DIR/manifest"
   [ "$failures" -eq 0 ] && status=complete || { [ "$successes" -eq 0 ] && status=failed || status=partial; }
   report="{\"schema_version\":1,\"status\":\"$status\",\"providers\":[$rows]}"
+  helper="$(accounts_py 2>/dev/null || true)"
   if [ "$json" -eq 1 ]; then
     printf '%s\n' "$report"
   else
     printf 'Jam Session usage (%s)\n\n' "$status"
     printf "%-${width}s %-30s %-12s %s\n" Provider Window Remaining Reset
     cat "$human_file"
+    if [ -n "$helper" ] && [ -f "$(accounts_toml)" ]; then
+      warnings=""
+      if [ -n "$requested" ] && [ -n "$requested_account" ]; then
+        warnings="$("${JAMSESSION_PYTHON_BIN:-python3}" "$helper" identity-warnings "$requested" "$requested_account" 2>/dev/null || true)"
+      elif [ -n "$requested" ]; then
+        warnings="$("${JAMSESSION_PYTHON_BIN:-python3}" "$helper" identity-warnings "$requested" 2>/dev/null || true)"
+      else
+        warnings="$("${JAMSESSION_PYTHON_BIN:-python3}" "$helper" identity-warnings 2>/dev/null || true)"
+      fi
+      if [ -n "$warnings" ]; then
+        printf '\n%s\n' "$warnings"
+      fi
+    fi
   fi
   # The bare-provider warning reads this later. A failed write still prints usage.
-  helper="$(accounts_py 2>/dev/null || true)"
   if [ -n "$helper" ]; then
     printf '%s' "$report" | "${JAMSESSION_PYTHON_BIN:-python3}" "$helper" store-usage >/dev/null 2>&1 || true
   fi

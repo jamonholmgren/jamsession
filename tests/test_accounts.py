@@ -1535,6 +1535,140 @@ class GrokAccountTests(unittest.TestCase):
         self.assertEqual(recalled.returncode, 0, recalled.stderr)
         self.assertIn("needle-in-cursor-grok", recalled.stdout)
 
+    def test_grok_identity_guard_warns_and_failover_skips_mismatch(self):
+        self.accounts_path.write_text(
+            "[grok.heavy]\n"
+            "min_usage = 5\n"
+            'expect = "xai"\n'
+            'env = { GROK_HOME = "~/.grok" }\n\n'
+            "[grok.cursor]\n"
+            "min_usage = 5\n"
+            'expect = "cursor"\n'
+            'env = { GROK_HOME = "~/.grok-cursor" }\n'
+        )
+        secret_a = "secret-key-should-never-appear-1"
+        secret_b = "secret-refresh-should-never-appear-2"
+        shared_uid = "google-oauth2|user_shared_cursor_id"
+        xai_uid = "xai-user-distinct-id"
+
+        # Both accounts currently active on the same Cursor user_id; heavy also has an older x.ai scope on disk.
+        (self.heavy_home / "auth.json").write_text(json.dumps({
+            "cursor::session": {
+                "key": secret_a,
+                "refresh_token": secret_b,
+                "user_id": shared_uid,
+                "email": None,
+                "oidc_issuer": "https://cursor.com",
+                "create_time": "2026-12-01T00:15:52Z",
+            },
+            "https://auth.x.ai::client-1": {
+                "key": secret_a,
+                "refresh_token": secret_b,
+                "user_id": xai_uid,
+                "email": "user@example.com",
+                "oidc_issuer": "https://auth.x.ai",
+                "create_time": "2026-11-30T12:49:07Z",
+            },
+        }))
+        (self.heavy_home / "logs").mkdir(parents=True, exist_ok=True)
+        (self.heavy_home / "logs" / "unified.jsonl").write_text(
+            json.dumps({
+                "ts": "2026-12-01T00:58:52Z",
+                "ctx": {"target_scope": "cursor::session"},
+            }) + "\n"
+        )
+        (self.cursor_home / "auth.json").write_text(json.dumps({
+            "cursor::session": {
+                "key": secret_a,
+                "refresh_token": secret_b,
+                "user_id": shared_uid,
+                "email": None,
+                "oidc_issuer": "https://cursor.com",
+                "create_time": "2026-12-01T00:58:20Z",
+            },
+        }))
+
+        # doctor, usage, and status all warn about grok:heavy and never leak secrets.
+        for cmd in (("doctor", "grok"), ("usage", "grok"), ("status", "grok")):
+            res = self.jam(*cmd)
+            self.assertEqual(res.returncode, 0, f"{cmd}: {res.stderr}")
+            combined = res.stdout + res.stderr
+            self.assertIn("warning: grok:heavy", res.stdout, f"{cmd}: {res.stdout}")
+            self.assertIn("GROK_HOME=~/.grok grok login", res.stdout, f"{cmd}: {res.stdout}")
+            self.assertNotIn(secret_a, combined)
+            self.assertNotIn(secret_b, combined)
+
+        # usage --json stays valid JSON without warning text on stdout.
+        usage_json = self.jam("usage", "grok", "--json")
+        self.assertEqual(usage_json.returncode, 0, usage_json.stderr)
+        parsed = json.loads(usage_json.stdout)
+        self.assertEqual(parsed["status"], "complete")
+
+        # Failover skips mismatched grok:heavy and runs grok:cursor instead.
+        tiers = self.root / "tiers.toml"
+        tiers.write_text(
+            'tiers = [{ name = "E", models = ["grok"] }]\n\n'
+            '[model.grok]\n'
+            'via = [{ harness = "grok", id = "grok-4.7" }]\n'
+        )
+        ok_usage = self.root / "ok-usage.json"
+        ok_usage.write_text(json.dumps({"providers": [
+            {"agent": "grok", "account": "heavy", "status": "ok", "windows": [
+                {"bucket_id": "monthly", "label": "Monthly limit", "remaining_percent": 90, "window_minutes": 43200}]},
+            {"agent": "grok", "account": "cursor", "status": "ok", "windows": [
+                {"bucket_id": "monthly", "label": "Monthly limit", "remaining_percent": 80, "window_minutes": 43200}]},
+        ]}))
+        fail = self.jam("run", "--failover", "grok", "new", "grok-4.7", "high", "edit", "hi", extra={
+            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_USAGE_JSON": str(ok_usage),
+            "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
+        })
+        self.assertEqual(fail.returncode, 0, fail.stderr)
+        self.assertIn(f"GROK_HOME={self.cursor_home}", fail.stdout)
+        self.assertIn("skipping grok:heavy", fail.stderr)
+        self.assertIn("ran: provider=grok:cursor", fail.stderr)
+
+        # Once heavy switches to its x.ai scope, warnings clear and failover uses grok:heavy.
+        with (self.heavy_home / "logs" / "unified.jsonl").open("a") as f:
+            f.write(json.dumps({
+                "ts": "2026-12-01T01:05:00Z",
+                "ctx": {"target_scope": "https://auth.x.ai::client-1"},
+            }) + "\n")
+        for cmd in (("doctor", "grok"), ("usage", "grok"), ("status", "grok")):
+            res = self.jam(*cmd)
+            self.assertEqual(res.returncode, 0, f"{cmd}: {res.stderr}")
+            self.assertNotIn("warning: grok:", res.stdout, f"{cmd}: {res.stdout}")
+        fixed = self.jam("run", "--failover", "grok", "new", "grok-4.7", "high", "edit", "hi", extra={
+            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_USAGE_JSON": str(ok_usage),
+            "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
+        })
+        self.assertEqual(fixed.returncode, 0, fixed.stderr)
+        self.assertIn(f"GROK_HOME={self.heavy_home}", fixed.stdout)
+        self.assertIn("ran: provider=grok:heavy", fixed.stderr)
+
+        # Shared user_id without `expect` still produces a clear warning.
+        self.accounts_path.write_text(
+            "[grok.heavy]\n"
+            "min_usage = 5\n"
+            'env = { GROK_HOME = "~/.grok" }\n\n'
+            "[grok.cursor]\n"
+            "min_usage = 5\n"
+            'env = { GROK_HOME = "~/.grok-cursor" }\n'
+        )
+        (self.heavy_home / "auth.json").write_text(json.dumps({
+            "cursor::session": {
+                "key": secret_a,
+                "user_id": shared_uid,
+                "oidc_issuer": "https://cursor.com",
+                "create_time": "2026-12-01T02:00:00Z",
+            },
+        }))
+        dup = self.jam("doctor", "grok")
+        self.assertEqual(dup.returncode, 0, dup.stderr)
+        self.assertIn("warning: grok:cursor shares user_id with grok:heavy", dup.stdout)
+        self.assertIn("GROK_HOME=~/.grok-cursor grok login", dup.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

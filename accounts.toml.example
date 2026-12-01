@@ -22,10 +22,12 @@
 #
 # [grok.heavy]
 # min_usage = 5
+# expect = "xai"
 # env = { GROK_HOME = "~/.grok" }
 #
 # [grok.cursor]
 # min_usage = 5
+# expect = "cursor"
 # env = { GROK_HOME = "~/.grok-cursor" }
 #
 # With two or more accounts, failover tries them in this order. One account,

@@ -1025,8 +1025,15 @@ def devin_exhausted(model: str) -> bool:
 def skip_reason(candidate: Candidate, access: str, usage: Usage, min_usage: float) -> str:
     if access == "read" and candidate.provider in EDIT_ONLY - READ_BY_PROMPT:
         return "read access unsupported"
-    if candidate.provider == "grok" and grok_out_of_credit(candidate.account):
-        return "Grok balance exhausted"
+    if candidate.provider == "grok":
+        try:
+            mismatch = accounts.identity_mismatch(candidate.provider, candidate.account)
+        except accounts.AccountError:
+            mismatch = ""
+        if mismatch:
+            return mismatch
+        if grok_out_of_credit(candidate.account):
+            return "Grok balance exhausted"
     if candidate.provider == "devin" and devin_exhausted(candidate.model):
         return "Devin quota exhausted"
     # --min-usage 0 tries every pool. A per-account floor replaces any other value.

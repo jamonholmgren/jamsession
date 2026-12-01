@@ -98,6 +98,7 @@ class Account:
     min_usage: float | None = None
     kind: str = ""
     backend: str = ""
+    expect: str = ""
 
 
 def accounts_path() -> Path:
@@ -217,10 +218,13 @@ def load() -> dict[str, list[Account]]:
             label = f"{provider}.{name}"
             kind = str(body.get("kind") or "")
             backend = str(body.get("backend") or "")
+            expect = str(body.get("expect") or "")
             if kind and not NAME.fullmatch(kind):
                 raise AccountError(f"{path}: {label}.kind is invalid")
             if backend and not NAME.fullmatch(backend):
                 raise AccountError(f"{path}: {label}.backend is invalid")
+            if expect and not NAME.fullmatch(expect):
+                raise AccountError(f"{path}: {label}.expect is invalid")
             found.setdefault(provider, []).append(Account(
                 name=str(name),
                 env=_string_map(path, f"{label}.env", body.get("env"), expand=True),
@@ -229,6 +233,7 @@ def load() -> dict[str, list[Account]]:
                 min_usage=_min_usage(path, label, body.get("min_usage")),
                 kind=kind,
                 backend=backend,
+                expect=expect,
             ))
     return found
 
@@ -713,10 +718,250 @@ def first_eligible(provider: str) -> str:
             reason = unavailable_reason(provider, item.name)
         except AccountError:
             continue
-        if reason or _below_account_floor(provider, item):
+        if reason or identity_mismatch(provider, item.name) or _below_account_floor(provider, item):
             continue
         return item.name
     return ""
+
+
+def _parse_iso_ts(value: str) -> float | None:
+    if not value:
+        return None
+    try:
+        text = value[:-1] + "+00:00" if value.endswith("Z") else value
+        dt = datetime.datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _grok_home_for(item: Account) -> Path:
+    raw = item.env.get("GROK_HOME")
+    return Path(raw) if raw else Path.home() / ".grok"
+
+
+def _display_home(path: Path) -> str:
+    home = Path.home()
+    try:
+        rel = path.relative_to(home)
+        return "~" if str(rel) == "." else f"~/{rel}"
+    except ValueError:
+        return str(path)
+
+
+def _read_grok_auth_scopes(grok_home: Path) -> dict[str, dict[str, str]]:
+    """Read only non-secret identity fields from $GROK_HOME/auth.json."""
+    auth_path = grok_home / "auth.json"
+    try:
+        raw = json.loads(auth_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    scopes: dict[str, dict[str, str]] = {}
+    for scope, entry in raw.items():
+        if not isinstance(scope, str) or not isinstance(entry, dict):
+            continue
+        # Only non-secret identity metadata; never read or copy tokens/keys.
+        scopes[scope] = {
+            "scope": scope,
+            "user_id": entry["user_id"] if isinstance(entry.get("user_id"), str) else "",
+            "email": entry["email"] if isinstance(entry.get("email"), str) else "",
+            "oidc_issuer": entry["oidc_issuer"] if isinstance(entry.get("oidc_issuer"), str) else "",
+            "create_time": entry["create_time"] if isinstance(entry.get("create_time"), str) else "",
+        }
+    return scopes
+
+
+def _newest_grok_target_scope(grok_home: Path) -> tuple[str, float | None]:
+    """Return the newest target_scope and its timestamp from logs/unified.jsonl."""
+    log_path = grok_home / "logs" / "unified.jsonl"
+    try:
+        size = log_path.stat().st_size
+    except OSError:
+        return "", None
+    if size <= 0:
+        return "", None
+    chunk_size = 65536
+    max_scan = 2 * 1024 * 1024
+    pos = size
+    scanned = 0
+    remainder = b""
+    try:
+        with log_path.open("rb") as handle:
+            while pos > 0 and scanned < max_scan:
+                step = min(chunk_size, pos, max_scan - scanned)
+                pos -= step
+                scanned += step
+                handle.seek(pos)
+                data = handle.read(step) + remainder
+                lines = data.splitlines()
+                if pos > 0 and lines:
+                    remainder = lines[0]
+                    lines = lines[1:]
+                else:
+                    remainder = b""
+                for raw_line in reversed(lines):
+                    if b"target_scope" not in raw_line:
+                        continue
+                    try:
+                        obj = json.loads(raw_line.decode("utf-8", errors="replace"))
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    ctx = obj.get("ctx")
+                    if isinstance(ctx, dict):
+                        scope = ctx.get("target_scope")
+                        if isinstance(scope, str) and scope:
+                            ts = _parse_iso_ts(obj["ts"]) if isinstance(obj.get("ts"), str) else None
+                            return scope, ts
+            if remainder and b"target_scope" in remainder:
+                try:
+                    obj = json.loads(remainder.decode("utf-8", errors="replace"))
+                    ctx = obj.get("ctx") if isinstance(obj, dict) else None
+                    if isinstance(ctx, dict) and isinstance(ctx.get("target_scope"), str) and ctx["target_scope"]:
+                        ts = _parse_iso_ts(obj["ts"]) if isinstance(obj.get("ts"), str) else None
+                        return ctx["target_scope"], ts
+                except json.JSONDecodeError:
+                    pass
+    except OSError:
+        return "", None
+    return "", None
+
+
+def grok_scope_kind(scope: str, oidc_issuer: str = "") -> str:
+    low = (scope or "").lower()
+    iss = (oidc_issuer or "").lower()
+    if low == "cursor" or low.startswith("cursor::") or "cursor.com" in iss:
+        return "cursor"
+    if low == "xai" or low.startswith("xai::") or "auth.x.ai" in low or "x.ai" in low or "x.ai" in iss:
+        return "xai"
+    return scope.split("::", 1)[0] if scope else ""
+
+
+def grok_active_identity(grok_home: Path) -> dict[str, str] | None:
+    """Return non-secret active identity for a GROK_HOME, or None if absent."""
+    scopes = _read_grok_auth_scopes(grok_home)
+    target_scope, log_ts = _newest_grok_target_scope(grok_home)
+    newest_entry: dict[str, str] | None = None
+    newest_ts: float | None = None
+    for entry in scopes.values():
+        ts = _parse_iso_ts(entry["create_time"])
+        if newest_entry is None or (ts is not None and (newest_ts is None or ts > newest_ts)):
+            newest_entry = entry
+            newest_ts = ts
+    chosen: dict[str, str] | None = None
+    if target_scope and target_scope in scopes:
+        if (
+            newest_entry is not None
+            and newest_entry["scope"] != target_scope
+            and log_ts is not None
+            and newest_ts is not None
+            and newest_ts > log_ts
+        ):
+            chosen = dict(newest_entry)
+        else:
+            chosen = dict(scopes[target_scope])
+    elif newest_entry is not None:
+        chosen = dict(newest_entry)
+    elif target_scope:
+        chosen = {"scope": target_scope, "user_id": "", "email": "", "oidc_issuer": "", "create_time": ""}
+    else:
+        return None
+    chosen["kind"] = grok_scope_kind(chosen["scope"], chosen["oidc_issuer"])
+    return chosen
+
+
+def _grok_choice_label(expect: str) -> str:
+    low = expect.lower()
+    if low == "xai":
+        return "x.ai"
+    if low == "cursor":
+        return "Cursor"
+    return expect
+
+
+def identity_mismatch(provider: str, account: str) -> str:
+    """Reason this account's active login disagrees with its `expect`, or ""."""
+    provider = canonical(provider)
+    if provider != "grok":
+        return ""
+    if not account:
+        account = default_account(provider)
+    if not account:
+        return ""
+    try:
+        item = _account(provider, account)
+    except AccountError:
+        return ""
+    if not item.expect:
+        return ""
+    ident = grok_active_identity(_grok_home_for(item))
+    if ident is None or not ident["kind"]:
+        return ""
+    if ident["kind"].lower() != item.expect.lower():
+        return f"signed into {ident['kind']}, expected {item.expect}"
+    return ""
+
+
+def identity_warnings(provider: str = "", account: str = "") -> list[str]:
+    """Warning lines for Grok accounts with wrong identity or shared user_id."""
+    try:
+        loaded = load()
+    except AccountError:
+        return []
+    providers = [canonical(provider)] if provider else list(loaded.keys())
+    warnings: list[str] = []
+    for prov in providers:
+        if prov != "grok":
+            continue
+        group = loaded.get(prov, [])
+        if not group:
+            continue
+        identities: dict[str, dict[str, str] | None] = {}
+        by_uid: dict[str, list[Account]] = {}
+        for item in group:
+            ident = grok_active_identity(_grok_home_for(item))
+            identities[item.name] = ident
+            uid = ident["user_id"] if ident else ""
+            if uid:
+                by_uid.setdefault(uid, []).append(item)
+        mismatched: set[str] = set()
+        for item in group:
+            ident = identities[item.name]
+            if not ident or not item.expect or not ident["kind"]:
+                continue
+            if ident["kind"].lower() != item.expect.lower():
+                mismatched.add(item.name)
+                peers = [other.name for other in by_uid.get(ident["user_id"], []) if other.name != item.name]
+                shared = f" (same user_id as {', '.join(f'grok:{p}' for p in peers)})" if peers else ""
+                home_text = _display_home(_grok_home_for(item))
+                choice = _grok_choice_label(item.expect)
+                line = (
+                    f"warning: grok:{item.name} is signed into {ident['kind']}{shared}, "
+                    f"expected {item.expect}; fix: GROK_HOME={home_text} grok login (choose {choice})"
+                )
+                if not account or account == item.name:
+                    warnings.append(line)
+        for uid, shared_accounts in by_uid.items():
+            if len(shared_accounts) < 2:
+                continue
+            if any(item.name in mismatched for item in shared_accounts):
+                continue
+            first = shared_accounts[0]
+            for dup in shared_accounts[1:]:
+                if account and account not in (first.name, dup.name):
+                    continue
+                home_text = _display_home(_grok_home_for(dup))
+                choice = f"choose {_grok_choice_label(dup.expect)}" if dup.expect else "choose a different account"
+                warnings.append(
+                    f"warning: grok:{dup.name} shares user_id with grok:{first.name}; "
+                    f"fix: GROK_HOME={home_text} grok login ({choice})"
+                )
+    return warnings
 
 
 def _usage_bit(provider: str, item: Account) -> str:
@@ -1354,6 +1599,14 @@ def main(argv: list[str]) -> int:
         if len(args) != 4:
             raise AccountError("claude-cost needs <provider> <account> <json-file> <text-file>")
         claude_cost(*args)
+        return 0
+    if command == "identity-warnings":
+        if len(args) > 2:
+            raise AccountError("identity-warnings takes [provider [account]]")
+        provider = args[0] if len(args) >= 1 else ""
+        account = args[1] if len(args) >= 2 else ""
+        for line in identity_warnings(provider, account):
+            print(line)
         return 0
     raise AccountError(f"unknown accounts command '{command}'")
 

@@ -1622,14 +1622,27 @@ doctor_account() {
   )
 }
 
+doctor_identity_warnings() {
+  local provider="$1" account="${2:-}" file
+  file="$(accounts_file)"
+  if [ -f "$file" ] && command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    if [ -n "$account" ]; then
+      "${JAMSESSION_PYTHON_BIN:-python3}" "$(accounts_helper)" identity-warnings "$provider" "$account" 2>/dev/null || true
+    else
+      "${JAMSESSION_PYTHON_BIN:-python3}" "$(accounts_helper)" identity-warnings "$provider" 2>/dev/null || true
+    fi
+  fi
+}
+
 doctor_provider() {
   local raw="$1" inline_header="${2:-0}" adapter file account_list="" count=0 only="" acc failures=0 first=1
   split_provider "$raw"
   adapter="$(require_adapter "$PROVIDER")"
   if [ -n "$ACCOUNT_NAME" ]; then
     [ "$inline_header" -eq 0 ] || printf '\n%s:%s:\n' "$PROVIDER" "$ACCOUNT_NAME"
-    doctor_account "$PROVIDER" "$ACCOUNT_NAME" "$adapter" || return 1
-    return 0
+    doctor_account "$PROVIDER" "$ACCOUNT_NAME" "$adapter" || failures=1
+    doctor_identity_warnings "$PROVIDER" "$ACCOUNT_NAME"
+    return "$failures"
   fi
   file="$(accounts_file)"
   if [ -f "$file" ] && command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
@@ -1643,11 +1656,12 @@ doctor_provider() {
   if [ "$count" -le 1 ]; then
     [ "$inline_header" -eq 0 ] || printf '\n%s:\n' "$PROVIDER"
     if [ -n "$only" ]; then
-      doctor_account "$PROVIDER" "$only" "$adapter" || return 1
+      doctor_account "$PROVIDER" "$only" "$adapter" || failures=1
     else
-      "$adapter" doctor || return 1
+      "$adapter" doctor || failures=1
     fi
-    return 0
+    doctor_identity_warnings "$PROVIDER"
+    return "$failures"
   fi
   while IFS= read -r acc; do
     [ -n "$acc" ] || continue
@@ -1658,6 +1672,7 @@ doctor_provider() {
     first=0
     doctor_account "$PROVIDER" "$acc" "$adapter" || failures=$((failures + 1))
   done <<<"$account_list"
+  doctor_identity_warnings "$PROVIDER"
   [ "$failures" -eq 0 ] || return "$failures"
 }
 
