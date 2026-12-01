@@ -3,8 +3,10 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -114,20 +116,165 @@ class GrokQuotaTests(unittest.TestCase):
             self.assertEqual(reader.main(), 1)
         stop.assert_called_once_with(process)
 
-    def test_grok_usage_unsupported_cli_returns_3_without_tui_fallback(self):
+    def test_grok_screen_usage_parses_modal_and_rejects_incomplete_text(self):
+        sample_screen = (
+            "              ┌──────────────────────────────────────────── [✗] ─┐\n"
+            "              │  Context usage  Usage limit  Session info        │\n"
+            "              │──────────────────────────────────────────────────│\n"
+            "              │  Weekly limit (SuperGrok Heavy)                  │\n"
+            "              │                                                  │\n"
+            "              │  ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░  8%              │\n"
+            "              │  Resets: December 6, 21:12                       │ut] [Opt in]\n"
+            "              │                                                  │\n"
+            "              │  Session usage: no model calls yet in this       │\n"
+            "              └──────────────────────────────────────────────────┘\n"
+        )
+        screen = reader.Screen()
+        screen.feed(sample_screen.replace("\n", "\r\n"))
+        self.assertEqual(
+            reader.visible_usage("grok", screen),
+            "Weekly limit (SuperGrok Heavy)\n8% used\nResets: December 6, 21:12",
+        )
+        self.assertEqual(
+            reader.grok_screen_usage_text(sample_screen),
+            "Weekly limit (SuperGrok Heavy)\n8% used\nResets: December 6, 21:12",
+        )
+        redrawn = "│ Weekly imit (SuperGrok Heavy) │\n│ 12.5% │\n│ Resets: Dec 6, 21:12 │\n"
+        self.assertEqual(
+            reader.grok_screen_usage_text(redrawn),
+            "Weekly limit (SuperGrok Heavy)\n12.5% used\nResets: Dec 6, 21:12",
+        )
+        monthly = "│ Monthly limit (Pro) │\n│ 35% │\n│ Resets: January 1, 00:00 │\n"
+        self.assertEqual(
+            reader.grok_screen_usage_text(monthly),
+            "Monthly limit (Pro)\n35% used\nResets: January 1, 00:00",
+        )
+        for bad in (
+            "Session usage: no model calls yet in this session.",
+            "Weekly limit (SuperGrok Heavy)\n105%\nResets: December 6, 21:12",
+            "Weekly limit (SuperGrok Heavy)\n8%\nResets: Dec",
+            "Weekly limit (SuperGrok Heavy)\n8%",
+        ):
+            self.assertIsNone(reader.grok_screen_usage_text(bad))
+
+    def test_grok_tui_cache_respects_ttl_and_grok_home_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = str(Path(tmp) / "usage.json")
+            home_a = str(Path(tmp) / "home-a")
+            home_b = str(Path(tmp) / "home-b")
+            expected = "Weekly limit (SuperGrok Heavy)\n8% used\nResets: December 6, 21:12"
+            with patch.dict(os.environ, {"JAMSESSION_USAGE_CACHE": cache_file, "GROK_HOME": home_a}, clear=False):
+                reader.write_grok_tui_cache("/fake/grok", expected, now=1000.0)
+                self.assertEqual(reader.read_grok_tui_cache("/fake/grok", now=4599.0), expected)
+                self.assertIsNone(reader.read_grok_tui_cache("/fake/grok", now=4600.0))
+            with patch.dict(os.environ, {"JAMSESSION_USAGE_CACHE": cache_file, "GROK_HOME": home_b}, clear=False):
+                self.assertIsNone(reader.read_grok_tui_cache("/fake/grok", now=1001.0))
+
+    def test_grok_usage_unsupported_cli_uses_cache_without_opening_pty(self):
         process = Mock(returncode=1)
         process.communicate.return_value = (
             "",
             "Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.\n",
         )
-        with (
-            patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", "grok", "5"]),
-            patch.object(reader.subprocess, "Popen", return_value=process),
-            patch.object(reader.pty, "openpty", side_effect=AssertionError("must not fall back to TUI")),
-            patch.object(reader, "stop_process") as stop,
-        ):
-            self.assertEqual(reader.main(), 3)
+        cached = "Weekly limit (SuperGrok Heavy)\n8% used\nResets: December 6, 21:12"
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"JAMSESSION_USAGE_CACHE": str(Path(tmp) / "usage.json"), "GROK_HOME": str(Path(tmp) / "heavy")}
+            with (
+                patch.dict(os.environ, env, clear=False),
+                patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", "grok", "5"]),
+                patch.object(reader.subprocess, "Popen", return_value=process),
+                patch.object(reader.pty, "openpty", side_effect=AssertionError("fresh cache must not spawn TUI")),
+                patch.object(reader, "stop_process") as stop,
+                contextlib.redirect_stdout(stdout),
+            ):
+                reader.write_grok_tui_cache("grok", cached)
+                self.assertEqual(reader.main(), 0)
+        self.assertEqual(stdout.getvalue().strip(), cached)
         stop.assert_called_once_with(process)
+
+    def test_grok_usage_unsupported_cli_falls_back_to_tui_and_caches_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "fake-grok"
+            tui_runs = tmp_path / "tui-runs"
+            fake_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys, termios, tty\n"
+                "if len(sys.argv) > 1 and sys.argv[1] == 'usage':\n"
+                "    sys.stderr.write(\"Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.\\n\")\n"
+                "    raise SystemExit(1)\n"
+                f"with open({str(tui_runs)!r}, 'a') as f:\n"
+                "    f.write(os.environ.get('GROK_UNIFY_ASK', '') + '\\n')\n"
+                "fd = sys.stdin.fileno()\n"
+                "tty.setraw(fd)\n"
+                "sys.stdout.write('\\x1b[2J\\x1b[HDo you trust the contents of this directory?\\r\\nYes, proceed\\r\\n')\n"
+                "sys.stdout.flush()\n"
+                "ch = os.read(fd, 16)\n"
+                "sys.stdout.write('\\x1b[2J\\x1b[H│ ❯ │\\r\\n')\n"
+                "sys.stdout.flush()\n"
+                "buf = b''\n"
+                "while b'\\r' not in buf:\n"
+                "    chunk = os.read(fd, 64)\n"
+                "    if not chunk:\n"
+                "        break\n"
+                "    buf += chunk\n"
+                "if b'/usage' in buf:\n"
+                "    sys.stdout.write(\n"
+                "        '\\x1b[2J\\x1b[H'\n"
+                "        '│  Weekly limit (SuperGrok Heavy)  │\\r\\n'\n"
+                "        '│  ██░░░░░░░░  8%                  │\\r\\n'\n"
+                "        '│  Resets: December 6, 21:12       │\\r\\n'\n"
+                "    )\n"
+                "    sys.stdout.flush()\n"
+                "    import time; time.sleep(5)\n"
+            )
+            fake_bin.chmod(0o755)
+            env = {
+                "JAMSESSION_USAGE_CACHE": str(tmp_path / "usage.json"),
+                "GROK_HOME": str(tmp_path / "grok-heavy"),
+            }
+            expected = "Weekly limit (SuperGrok Heavy)\n8% used\nResets: December 6, 21:12"
+            with patch.dict(os.environ, env, clear=False):
+                out1 = io.StringIO()
+                with (
+                    patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", str(fake_bin), "10"]),
+                    contextlib.redirect_stdout(out1),
+                ):
+                    self.assertEqual(reader.main(), 0)
+                self.assertEqual(out1.getvalue().strip(), expected)
+                # Second call uses the 1h cache and does not launch the TUI again.
+                out2 = io.StringIO()
+                with (
+                    patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", str(fake_bin), "10"]),
+                    contextlib.redirect_stdout(out2),
+                ):
+                    self.assertEqual(reader.main(), 0)
+                self.assertEqual(out2.getvalue().strip(), expected)
+            self.assertEqual(tui_runs.read_text().splitlines(), ["0"])
+
+    def test_grok_usage_unsupported_cli_returns_3_when_tui_exits_without_modal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "fake-grok-no-modal"
+            fake_bin.write_text(
+                "#!/bin/sh\n"
+                "if [ \"${1:-}\" = usage ]; then\n"
+                "  echo \"Error: \\`grok usage\\` can't show your plan's usage here yet. Run /usage inside grok instead.\" >&2\n"
+                "  exit 1\n"
+                "fi\n"
+                "exit 0\n"
+            )
+            fake_bin.chmod(0o755)
+            env = {
+                "JAMSESSION_USAGE_CACHE": str(tmp_path / "usage.json"),
+                "GROK_HOME": str(tmp_path / "grok-heavy"),
+            }
+            with (
+                patch.dict(os.environ, env, clear=False),
+                patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", str(fake_bin), "5"]),
+            ):
+                self.assertEqual(reader.main(), 3)
 
 
 class ProcessCleanupTests(unittest.TestCase):

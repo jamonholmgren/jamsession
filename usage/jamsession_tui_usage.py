@@ -4,9 +4,11 @@
 import codecs
 import errno
 import fcntl
+import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import pty
 import re
 import select
@@ -18,6 +20,8 @@ import termios
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
+
+GROK_TUI_CACHE_TTL_SECONDS = 3600
 
 
 def stop_process(process: subprocess.Popen) -> None:
@@ -173,6 +177,31 @@ class Screen:
         return "\n".join("".join(line).rstrip() for line in self.cells)
 
 
+def grok_screen_usage_text(text: str) -> str | None:
+    """Parse Grok's interactive `/usage` modal screen into shared usage lines."""
+    # Grok can redraw the `l` in "limit" in an earlier terminal frame. The
+    # completed screen still has the same modal and its unique tier label.
+    limit = re.search(r"(Weekly|Monthly)\s+(?:l)?imit\s*\(([^)\n│]+)\)", text)
+    if not limit:
+        return None
+    reset = re.search(r"Resets:\s*([^\n│]+)", text[limit.end() :])
+    if not reset:
+        return None
+    between = text[limit.end() : limit.end() + reset.start()]
+    percent = re.search(r"\b(\d+(?:\.\d+)?)%", between)
+    if not percent:
+        return None
+    used = float(percent.group(1))
+    if not math.isfinite(used) or not 0 <= used <= 100:
+        return None
+    reset_text = reset.group(1).strip()
+    if not reset_text or not re.search(r"\d", reset_text):
+        return None
+    period = limit.group(1)
+    plan = limit.group(2).strip()
+    return "\n".join((f"{period} limit ({plan})", f"{percent.group(1)}% used", f"Resets: {reset_text}"))
+
+
 def visible_usage(provider: str, screen: Screen) -> str | None:
     text = screen.text()
     if provider == "muse":
@@ -196,18 +225,7 @@ def visible_usage(provider: str, screen: Screen) -> str | None:
         used = Decimal(100) - Decimal(quota.group(2))
         return "\n".join((f"Subscription ({quota.group(1).strip()})", f"{used:f}% used", f"Resets: in {quota.group(3).strip()}"))
     if provider == "grok":
-        # Grok can redraw the `l` in "limit" in an earlier terminal frame. The
-        # completed screen still has the same modal and its unique tier label.
-        limit = re.search(r"Weekly\s+(?:l)?imit\s*\(([^)]+)\)", text)
-        reset = re.search(r"Resets:\s*([^\n]+)", text)
-        if not limit or not reset:
-            return None
-        between = text[limit.end() : reset.start()]
-        percent = re.search(r"\b(\d+(?:\.\d+)?)%", between)
-        if not percent:
-            return None
-        reset_text = reset.group(1).rstrip(" │").strip()
-        return "\n".join((f"Weekly limit ({limit.group(1)})", f"{percent.group(1)}% used", f"Resets: {reset_text}"))
+        return grok_screen_usage_text(text)
     plan = re.search(r"\bPlan\s+(\d+(?:\.\d+)?)%\s+used\b", text)
     if plan:
         return "\n".join(("Plan", f"{plan.group(1)}% used"))
@@ -389,8 +407,89 @@ def grok_usage_text(payload: dict) -> str | None:
     return "\n".join((heading, f"{Decimal(str(used)):f}% used", f"Resets: {reset_text}"))
 
 
+def _grok_tui_cache_dir() -> Path:
+    override = os.environ.get("JAMSESSION_USAGE_CACHE")
+    if override:
+        return Path(override).expanduser().parent
+    return Path.home() / ".cache" / "jamsession"
+
+
+def _grok_tui_cache_ttl() -> float:
+    raw = os.environ.get("JAMSESSION_GROK_TUI_USAGE_TTL")
+    if raw is not None:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return float(GROK_TUI_CACHE_TTL_SECONDS)
+
+
+def _grok_tui_cache_path(binary: str) -> Path:
+    grok_home = os.path.realpath(os.path.expanduser(os.environ.get("GROK_HOME") or "~/.grok"))
+    bin_path = os.path.realpath(os.path.expanduser(binary))
+    digest = hashlib.sha256(f"{bin_path}\0{grok_home}".encode("utf-8")).hexdigest()[:16]
+    return _grok_tui_cache_dir() / f"grok-tui-usage-{digest}.json"
+
+
+def read_grok_tui_cache(binary: str, *, now: float | None = None) -> str | None:
+    """Return a fresh cached Grok TUI `/usage` reading for this binary and GROK_HOME."""
+    ttl = _grok_tui_cache_ttl()
+    if ttl <= 0:
+        return None
+    try:
+        payload = json.loads(_grok_tui_cache_path(binary).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    checked = payload.get("checked_at")
+    text = payload.get("text")
+    if not isinstance(checked, (int, float)) or isinstance(checked, bool) or not isinstance(text, str):
+        return None
+    current = time.time() if now is None else now
+    if current - float(checked) >= ttl or current - float(checked) < -300:
+        return None
+    cleaned = text.strip()
+    return cleaned if cleaned and "% used" in cleaned else None
+
+
+def write_grok_tui_cache(binary: str, text: str, *, now: float | None = None) -> None:
+    """Atomically store a Grok TUI `/usage` reading so repeated probes stay fast."""
+    path = _grok_tui_cache_path(binary)
+    payload = json.dumps(
+        {"checked_at": time.time() if now is None else now, "text": text},
+        separators=(",", ":"),
+    ) + "\n"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
+def _grok_usage_cwd(fallback: str) -> str:
+    """Reuse one empty folder outside any repo so Grok's trust prompt only fires once."""
+    folder = _grok_tui_cache_dir() / "grok-usage"
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return str(folder)
+    except OSError:
+        return fallback
+
+
 def grok_usage(binary: str, timeout: int) -> int:
-    """Read Grok's plan quota via `grok usage --json`, never launching the TUI."""
+    """Read Grok's plan quota via `grok usage --json`; return 3 when the CLI requires `/usage`."""
     environment = os.environ.copy()
     environment["GROK_UNIFY_ASK"] = "0"
     with tempfile.TemporaryDirectory(prefix="jamsession-grok-usage-") as directory:
@@ -435,10 +534,20 @@ def main() -> int:
     except ValueError:
         return 2
     if provider == "grok":
+        started = time.monotonic()
         try:
-            return grok_usage(binary, timeout)
+            status = grok_usage(binary, timeout)
         except OSError:
             return 1
+        if status != 3:
+            return status
+        cached = read_grok_tui_cache(binary)
+        if cached:
+            print(cached)
+            return 0
+        timeout -= time.monotonic() - started
+        if timeout <= 0:
+            return 3
     if provider == "antigravity":
         try:
             return antigravity_usage(binary, timeout)
@@ -460,6 +569,11 @@ def main() -> int:
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     with tempfile.TemporaryDirectory(prefix="jamsession-usage-") as directory:
         process_command, environment = command(provider, binary, directory)
+        run_cwd = (
+            _grok_usage_cwd(directory)
+            if provider == "grok"
+            else (directory if provider in {"claude-models", "devin", "muse"} else None)
+        )
         try:
             process = subprocess.Popen(
                 process_command,
@@ -467,7 +581,7 @@ def main() -> int:
                 stdout=slave,
                 stderr=slave,
                 close_fds=True,
-                cwd=directory if provider in {"claude-models", "devin", "muse"} else None,
+                cwd=run_cwd,
                 env=environment,
                 # Muse reads /dev/tty rather than stdin. Its disposable PTY
                 # must own the child session so input cannot reach our caller.
@@ -476,14 +590,17 @@ def main() -> int:
         except OSError:
             os.close(master)
             os.close(slave)
-            return 1
+            return 3 if provider == "grok" else 1
         os.close(slave)
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         screen = Screen()
         deadline = time.monotonic() + timeout
         send_usage_at = time.monotonic() + min(3, timeout / 2)
-        muse_keys = iter((b"/usage", b"\r"))
+        usage_keys = iter((b"/usage", b"\r"))
         accepted_trust = provider not in {"copilot", "claude-models"}
+        grok_trusted = False
+        grok_trust_at = None
+        grok_prompt_ready = False
         sent_usage = False
         result = None
         query_tail = b""
@@ -512,6 +629,15 @@ def main() -> int:
                     if b"\x1b[6n" in data:
                         os.write(master, f"\x1b[{screen.row + 1};{screen.column + 1}R".encode())
                     trust_text = screen.text()
+                    if provider == "grok":
+                        if "Do you trust the contents of this directory?" in trust_text:
+                            if not grok_trusted and grok_trust_at is None:
+                                grok_trust_at = time.monotonic() + 0.5
+                            # Do not send /usage while the trust prompt is up.
+                            send_usage_at = time.monotonic() + 3.0
+                        elif not grok_prompt_ready and "❯" in trust_text:
+                            grok_prompt_ready = True
+                            send_usage_at = time.monotonic() + 0.5
                     trust_prompt = (
                         "Yes, I trust this folder" in trust_text
                         if provider == "claude-models"
@@ -528,22 +654,29 @@ def main() -> int:
                     result = visible_claude_models(screen) if provider == "claude-models" else visible_usage(provider, screen)
                     if result and (sent_usage or provider == "devin"):
                         break
-                if provider != "devin" and accepted_trust and not sent_usage and time.monotonic() >= send_usage_at:
-                    if provider == "muse":
-                        # Drain the input-menu redraw before submitting.
-                        key = next(muse_keys)
+                now = time.monotonic()
+                if provider == "grok" and grok_trust_at is not None and not grok_trusted and now >= grok_trust_at:
+                    os.write(master, b"\r")
+                    grok_trusted = True
+                    send_usage_at = now + 1.5
+                if provider != "devin" and accepted_trust and not sent_usage and now >= send_usage_at:
+                    if provider in {"muse", "grok"}:
+                        # Drain the slash-command menu redraw before submitting.
+                        key = next(usage_keys)
                         os.write(master, key)
-                        send_usage_at = time.monotonic() + 0.2
+                        send_usage_at = now + (0.4 if provider == "grok" else 0.2)
                         sent_usage = key == b"\r"
                     else:
                         os.write(master, b"/model\r" if provider == "claude-models" else b"/usage\r")
                         sent_usage = True
             if result:
+                if provider == "grok":
+                    write_grok_tui_cache(binary, result)
                 print(result)
                 return 0
             if os.environ.get("JAMSESSION_TUI_DEBUG"):
                 print(screen.text(), file=sys.stderr)
-            return 3 if provider == "muse" else 1
+            return 3 if provider in {"muse", "grok"} else 1
         finally:
             os.close(master)
             stop_process(process)
