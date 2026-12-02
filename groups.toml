@@ -35,6 +35,7 @@ rungs = [
 rungs = [
   { provider = "devin", model = "swe-2.1@latest", effort = "max", meter = false },
   { provider = "codex", model = "luna@latest", effort = "max" },
+  { provider = "copilot", model = "fusion", effort = "high" },  # Copilot Fusion auto-routing, balance profile (lands on Luna)
   { provider = "claude", model = "haiku@latest", effort = "max" },
 ]
 

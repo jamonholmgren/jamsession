@@ -29,7 +29,7 @@ tiers = [
   { name = "A", models = ["fable", "astra", "neon"] },
   { name = "B", models = ["opus", "sol"] },
   { name = "C", models = ["swe-2.1", "sonnet", "terra"] },
-  { name = "D", models = ["luna", "haiku"] },
+  { name = "D", models = ["luna", "fusion", "haiku"] },
   # Grok and Wonder have their own pools; Wonder runs only at high.
   { name = "E", models = ["grok", "wonder"] },
   { name = "F", models = ["swe-2-flash", "spark"] },
@@ -91,6 +91,11 @@ via = [
 via = [
   { harness = "devin", id = "luna@latest" },
   { harness = "codex", id = "luna@latest" },
+]
+
+[model.fusion]  # Copilot Fusion: Copilot picks the model; effort picks the profile (see adapters/jamsession_copilot)
+via = [
+  { harness = "copilot", id = "fusion" },
 ]
 
 [model.haiku]

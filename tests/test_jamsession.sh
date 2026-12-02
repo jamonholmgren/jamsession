@@ -1223,10 +1223,9 @@ check "Copilot rejects unverified read access" test "$status" -eq 2
 
 rm -f "$LOG"
 run_command env FAKE_LOG="$LOG" JAMSESSION_COPILOT_BIN="$FAKE_BIN/copilot" \
-  "$ROOT/adapters/jamsession_copilot" run new auto high edit prompt
-check "Copilot rejects explicit effort with the auto model" test "$status" -eq 2
-check "Copilot explains the auto conflict" contains "$stderr_file" "auto model"
-check "a rejected Copilot run never invokes the provider CLI" test ! -e "$LOG"
+  "$ROOT/adapters/jamsession_copilot" run new fusion xhigh edit prompt
+check "Copilot Fusion turns effort into an Auto profile, not a reasoning effort" contains "$LOG" "--auto-tier intelligence"
+check "Copilot Fusion never passes a reasoning effort" test -z "$(grep -F -- --reasoning-effort "$LOG")"
 
 run_command env FAKE_LOG="$LOG" JAMSESSION_COPILOT_BIN="$FAKE_BIN/copilot" \
   "$ROOT/adapters/jamsession_copilot" run new auto default edit prompt
