@@ -24,7 +24,7 @@ descendant_pids() {
 }
 
 stop_pid_tree() {
-  local root="$1" signal pid pids
+  local root="$1" signal pid pids waited alive
   [ -n "$root" ] || return 0
   pids="$(descendant_pids "$root" | awk 'NF { rows[++count] = $0 } END { for (i = count; i >= 1; i--) print rows[i] }')"
   for signal in TERM KILL; do
@@ -33,7 +33,14 @@ stop_pid_tree() {
       kill "-$signal" "$pid" 2>/dev/null || true
     done
     [ "$signal" = TERM ] || break
-    sleep 1
+    for waited in 1 2 3 4 5 6 7 8 9 10; do
+      alive=""
+      for pid in $pids; do
+        kill -0 "$pid" 2>/dev/null && alive=1
+      done
+      [ -z "$alive" ] && break
+      sleep 0.1
+    done
   done
 }
 
@@ -181,18 +188,23 @@ provider_bin() {
 }
 
 codex_usage() {
-  local output line limits rest key object primary secondary first=1 windows="" bin
+  local output output_file line limits rest key object primary secondary first=1 windows="" bin waited
   if [ -n "${JAMSESSION_USAGE_FIXTURE_DIR:-}" ]; then
     [ -f "$JAMSESSION_USAGE_FIXTURE_DIR/codex.json" ] || return 1
     output="$(cat "$JAMSESSION_USAGE_FIXTURE_DIR/codex.json")"
   else
     bin="$(provider_bin JAMSESSION_CODEX_BIN codex)"
     command -v "$bin" >/dev/null 2>&1 || return 1
-    output="$({
+    output_file="$(mktemp "$TEMP_DIR/codex.XXXXXX")" || return 1
+    {
       printf '%s\n' '{"method":"initialize","id":1,"params":{"clientInfo":{"name":"jamsession","title":"Jam Session","version":"1"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}'
       printf '%s\n' '{"method":"account/rateLimits/read","id":2}'
-      sleep 2
-    } | "$bin" app-server --stdio 2>/dev/null)"
+      for waited in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        grep -q '"id":2' "$output_file" 2>/dev/null && break
+        sleep 0.1
+      done
+    } | "$bin" app-server --stdio >"$output_file" 2>/dev/null
+    output="$(cat "$output_file")"
   fi
   line="$(printf '%s\n' "$output" | grep '"id":2' | tail -1)"
   limits="$(matching_object "$line" '"rateLimitsByLimitId":')" || return 1
@@ -230,6 +242,7 @@ capture_tui() {
     [ -f "$CAPTURE_FILE" ] || return 1
     return
   fi
+  command -v "$1" >/dev/null 2>&1 || return 1
   command -v script >/dev/null 2>&1 || return 1
   # Accounts share this file; a previous account's text would end the wait early.
   rm -f "$output"
@@ -254,7 +267,8 @@ capture_tui() {
   deadline=$((SECONDS + TIMEOUT))
   while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
     case "$provider" in
-      claude) grep -q 'Current week (Fable)' "$output" 2>/dev/null && break ;;
+      # Claude's first-run theme picker never leads to a usage screen.
+      claude) grep -Eq 'Current week \(Fable\)|Choose the text style that looks best with your terminal' "$output" 2>/dev/null && break ;;
       cursor) grep -Eq 'plan [0-9.]+% left|Included.*% used' "$output" 2>/dev/null && break ;;
       grok) grep -q 'Weekly limit' "$output" 2>/dev/null && break ;;
     esac
