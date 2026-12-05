@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -378,6 +379,89 @@ class GrokQuotaTests(unittest.TestCase):
                 patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", str(fake_bin), "5"]),
             ):
                 self.assertEqual(reader.main(), 3)
+
+
+class ClaudeModelsTests(unittest.TestCase):
+    PROMPT = r"""
+sys.stdout.write('\x1b[2J\x1b[H❯ Try "edit <filepath> to..."\r\n⏸ plan mode on\r\n')
+sys.stdout.flush()
+"""
+    MODEL_MENU = r"""
+buf = b''
+while b'\r' not in buf:
+    chunk = os.read(fd, 64)
+    if not chunk:
+        break
+    buf += chunk
+open(log, 'ab').write(buf)
+if b'/model' in buf:
+    sys.stdout.write('\x1b[2J\x1b[H Select model\r\n'
+                     ' ❯ 1. Default (recommended) ✔  Opus for complex work\r\n'
+                     '   2. Sonnet                   Sonnet for daily tasks\r\n'
+                     ' Enter to set as default\r\n')
+    sys.stdout.flush()
+time.sleep(30)
+"""
+
+    def run_fake(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "fake-claude"
+            log = Path(tmp) / "keys"
+            fake_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys, time, tty\n"
+                f"log = {str(log)!r}\n"
+                "fd = sys.stdin.fileno()\n"
+                "tty.setraw(fd)\n" + body
+            )
+            fake_bin.chmod(0o755)
+            out, err = io.StringIO(), io.StringIO()
+            started = time.monotonic()
+            with (
+                patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "claude-models", str(fake_bin), "20"]),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                status = reader.main()
+            keys = log.read_bytes() if log.exists() else b""
+            return status, out.getvalue(), err.getvalue(), keys, time.monotonic() - started
+
+    def test_prompt_without_trust_dialog_sends_model(self):
+        status, out, _, keys, _ = self.run_fake(self.PROMPT + self.MODEL_MENU)
+        self.assertEqual(status, 0)
+        self.assertEqual(out.strip(), "default - Opus for complex work\nsonnet - Sonnet for daily tasks")
+        self.assertEqual(keys, b"/model\r")
+
+    def test_trust_dialog_is_accepted_before_model(self):
+        trust = r"""
+sys.stdout.write('\x1b[2J\x1b[HDo you trust the files in this folder?\r\n'
+                 ' ❯ 1. No, exit\r\n   2. Yes, I trust this folder\r\n')
+sys.stdout.flush()
+answer = b''
+while b'\r' not in answer:
+    answer += os.read(fd, 16)
+open(log, 'ab').write(answer)
+if answer != b'\x1b[B\r':
+    raise SystemExit(1)
+"""
+        status, out, _, keys, _ = self.run_fake(trust + self.PROMPT + self.MODEL_MENU)
+        self.assertEqual(status, 0)
+        self.assertIn("sonnet - Sonnet for daily tasks", out)
+        self.assertEqual(keys, b"\x1b[B\r/model\r")
+
+    def test_onboarding_theme_picker_fails_fast_with_fix(self):
+        picker = r"""
+sys.stdout.write("\x1b[2J\x1b[HLet's get started.\r\n"
+                 'Choose the text style that looks best with your terminal\r\n ❯ 1. Dark mode ✔\r\n')
+sys.stdout.flush()
+time.sleep(30)
+"""
+        status, out, err, keys, elapsed = self.run_fake(picker)
+        self.assertEqual(status, 1)
+        self.assertEqual(out, "")
+        self.assertIn("first-run setup", err)
+        self.assertEqual(keys, b"")
+        self.assertLess(elapsed, 5)
 
 
 class ProcessCleanupTests(unittest.TestCase):

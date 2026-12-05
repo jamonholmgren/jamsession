@@ -757,6 +757,7 @@ def main() -> int:
         grok_trusted = False
         grok_trust_at = None
         grok_prompt_ready = False
+        claude_prompt_ready = False
         sent_usage = False
         dismissed_screen_reader = False
         result = None
@@ -810,6 +811,22 @@ def main() -> int:
                         if provider == "claude-models"
                         else "Do you trust the files in this folder?" in trust_text
                     )
+                    if provider == "claude-models":
+                        if "Choose the text style that looks best with your terminal" in trust_text:
+                            # The theme picker opens Claude's first-run setup,
+                            # which continues into login. Fail fast instead of
+                            # driving setup or waiting for the timeout.
+                            print(
+                                "Claude Code has not finished its first-run setup for this account. "
+                                "Run claude interactively once with the same CLAUDE_CONFIG_DIR and complete setup.",
+                                file=sys.stderr,
+                            )
+                            return 1
+                        if not claude_prompt_ready and not trust_prompt and "plan mode on" in trust_text:
+                            # Claude can open straight to its input prompt with
+                            # no folder-trust dialog. Let input settle first.
+                            claude_prompt_ready = True
+                            send_usage_at = max(send_usage_at, time.monotonic() + 0.5)
                     if not accepted_trust and trust_prompt:
                         # Ink-based TUIs can paint the prompt just before their
                         # input handler is ready. A short settle avoids choosing
@@ -826,7 +843,12 @@ def main() -> int:
                     os.write(master, b"\r")
                     grok_trusted = True
                     send_usage_at = now + 1.5
-                if accepted_trust and not sent_usage and now >= send_usage_at:
+                if (
+                    (accepted_trust or claude_prompt_ready)
+                    and not sent_usage
+                    and now >= send_usage_at
+                    and not (provider == "claude-models" and "Yes, I trust this folder" in screen.text())
+                ):
                     if provider in {"muse", "grok", "devin"}:
                         # Drain the slash-command menu redraw before submitting.
                         key = next(usage_keys)
