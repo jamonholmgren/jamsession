@@ -724,6 +724,7 @@ def main() -> int:
         grok_trust_at = None
         grok_prompt_ready = False
         sent_usage = False
+        dismissed_screen_reader = False
         result = None
         query_tail = b""
         try:
@@ -751,6 +752,16 @@ def main() -> int:
                     if b"\x1b[6n" in data:
                         os.write(master, f"\x1b[{screen.row + 1};{screen.column + 1}R".encode())
                     trust_text = screen.text()
+                    if (
+                        provider == "copilot"
+                        and not dismissed_screen_reader
+                        and "Do you want to remember screen reader mode for future sessions?" in trust_text
+                    ):
+                        # Escape dismisses the prompt without saving a preference.
+                        os.write(master, b"\x1b")
+                        dismissed_screen_reader = True
+                        sent_usage = False
+                        send_usage_at = time.monotonic() + 1.5
                     if provider == "grok":
                         if "Do you trust the contents of this directory?" in trust_text:
                             if not grok_trusted and grok_trust_at is None:
