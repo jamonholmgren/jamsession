@@ -100,7 +100,8 @@ format_epoch() {
 
 clean_text() {
   local value="$1"
-  value="$(printf '%s' "$value" | sed $'s/\033\\[[0-9;?]*[ -\\/]*[@-~]//g')"
+  # Terminal escape ranges use ASCII byte order regardless of locale.
+  value="$(printf '%s' "$value" | LC_ALL=C sed $'s|\033\\[[0-9;?]*[ -/]*[@-~]||g')"
   value="${value//$'\r'/}"
   value="${value#${value%%[![:space:]]*}}"
   value="${value%${value##*[![:space:]]}}"
