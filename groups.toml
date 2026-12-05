@@ -21,6 +21,18 @@ rungs = [
   { provider = "codex", model = "sol@latest", effort = "high" },
 ]
 
+[group.lead]  # Jamon 2026-12-04: strict order for task leads, doctor, dispatch and reviews; next rung when a pool has under 10% left
+rungs = [
+  { provider = "antigravity", model = "neon@latest", effort = "medium" },
+  { provider = "claude:personal", model = "opus@latest", effort = "medium" },
+  { provider = "claude:work", model = "opus@latest", effort = "medium" },
+  { provider = "devin", model = "opus@latest", effort = "medium" },
+  { provider = "codex", model = "sol@latest", effort = "high" },
+  { provider = "grok:heavy", model = "grok-4.7", effort = "high" },
+  { provider = "grok:ir", model = "grok-4.7", effort = "high" },
+  { provider = "grok:cursor", model = "grok-4.7", effort = "high" },
+]
+
 [group.efficient]
 rungs = [
   { provider = "devin", model = "swe-2.1@latest", effort = "max", meter = false },
