@@ -368,7 +368,7 @@ ANTIGRAVITY_LIMITS = {"Weekly Limit Remaining": ("weekly", "weekly"), "Five Hour
 
 def antigravity_usage_text(text: str) -> str | None:
     """The supported print-mode /usage command emits tab-separated quotas, one per model group and limit."""
-    rows = []
+    quotas = []
     for line in text.splitlines():
         fields = line.split("\t")
         if len(fields) != 4 or fields[1] not in ANTIGRAVITY_LIMITS:
@@ -383,11 +383,16 @@ def antigravity_usage_text(text: str) -> str | None:
             when = datetime.fromisoformat(reset.replace("Z", "+00:00"))
         except ValueError:
             return None
+        quotas.append((label, limit, remaining, reset if when.year > 1970 else ""))
+    # A "Quota available" group reports the epoch. Jamon: every group's week resets with Gemini's,
+    # so an unset weekly reset borrows another group's; anything else stays not exposed.
+    weekly = next((reset for _, limit, _, reset in quotas if limit == "Weekly Limit Remaining" and reset), "")
+    rows = []
+    for label, limit, remaining, reset in quotas:
         suffix, name = ANTIGRAVITY_LIMITS[limit]
         group = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
-        # "Quota available" groups report the epoch: no reset, not a 1970 one.
-        rows.extend((f"Quota: {group}_{suffix}|{label} ({name})", f"{100 - remaining:f}% used",
-                     f"Resets: {reset if when.year > 1970 else 'not exposed'}"))
+        reset = reset or (weekly if suffix == "weekly" else "") or "not exposed"
+        rows.extend((f"Quota: {group}_{suffix}|{label} ({name})", f"{100 - remaining:f}% used", f"Resets: {reset}"))
     return "\n".join(rows) if rows else None
 
 

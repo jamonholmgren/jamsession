@@ -73,7 +73,7 @@ description: "Report provider usage, quotas, remaining capacity and reset times;
    manufacture a report.
    Antigravity (`agy`/`gemini`) reads the native print-mode `/usage` command
    without a model turn. Report two weekly rows, `Gemini Models` and
-   `Claude and GPT Models`; they are separate pools.
+   `Claude and GPT Models`; they are separate pools that share Gemini's weekly reset.
 8. After the table, state how many providers returned usage out of the total.
    Mention unavailable providers in one concise sentence. If diagnostics show
    why collection failed, state that briefly; distinguish an unreadable usage

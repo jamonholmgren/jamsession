@@ -27,7 +27,8 @@ class AntigravityQuotaTests(unittest.TestCase):
         result = reader.antigravity_usage_text(text)
         self.assertIn('Quota: gemini_models_weekly|Gemini Models (weekly)\n87% used\nResets: 2026-12-08T06:04:18Z', result)
         self.assertIn('Quota: gemini_models_five_hour|Gemini Models (5-hour)\n5% used', result)
-        self.assertIn('Quota: claude_and_gpt_models_weekly|Claude and GPT models (weekly)\n0% used\nResets: not exposed', result)
+        self.assertIn('Quota: claude_and_gpt_models_weekly|Claude and GPT models (weekly)\n0% used\nResets: 2026-12-08T06:04:18Z', result)
+        self.assertIn('Quota: claude_and_gpt_models_five_hour|Claude and GPT models (5-hour)\n0% used\nResets: not exposed', result)
         self.assertNotIn('1970', result)
 
     def test_invalid_quota_is_not_reported(self):
