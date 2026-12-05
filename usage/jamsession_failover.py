@@ -477,10 +477,9 @@ def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tupl
         accounts.refresh_usage_in_background(candidate.provider)  # lock-guarded; never waits
     if age is None or age >= BALANCE_MAX_AGE:
         return 1, 0.0
-    lefts = [float(window["remaining_percent"]) for row in rows for window in row.get("windows") or []
-             if isinstance(window, dict) and isinstance(window.get("remaining_percent"), (int, float))
-             and not isinstance(window.get("remaining_percent"), bool)]
-    return (0, -min(lefts)) if lefts else (1, 0.0)
+    left = governing_remaining(quota_windows(candidate.provider, candidate.model,
+                                             [window for row in rows for window in row.get("windows") or []]))
+    return (0, -left) if left is not None else (1, 0.0)
 
 
 def balance_order(heads: list[Candidate], min_usage: float) -> list[int]:
@@ -788,6 +787,19 @@ def is_short_window(window: dict) -> bool:
     return str(window.get("bucket_id") or "") == "current_session"
 
 
+def quota_windows(provider: str, model: str, windows) -> list:
+    """The windows that meter `model`. Antigravity meters Claude/GPT models and Gemini models in
+    separate groups (bucket ids start with the group name); other providers use every window."""
+    windows = [window for window in windows if isinstance(window, dict)]
+    if provider != "antigravity" or not model:
+        return windows
+    group = "claude_and_gpt" if re.search(r"claude|gpt|opus|sonnet|haiku|fable", model.lower()) else "gemini"
+    def bucket(window: dict) -> str:
+        return re.sub(r"[^a-z0-9]+", "_", str(window.get("bucket_id") or "").lower()).strip("_")
+    mine = [window for window in windows if bucket(window).startswith(group)]
+    return mine or windows
+
+
 def governing_remaining(windows) -> float | None:
     """Remaining percent of the longest window, ignoring a short session window.
 
@@ -950,14 +962,15 @@ class Usage:
         self._provider_rows[provider] = fetched
         return fetched
 
-    def lowest(self, provider: str, account: str = "") -> float | None:
+    def lowest(self, provider: str, account: str = "", model: str = "") -> float | None:
         """Remaining percent of the longest window; None when unread or only short.
 
         An empty account is the default account when usage rows are tagged,
         and the untagged provider row when they are not. A 5-hour session
         window does not count when a weekly or monthly window is present.
         """
-        return governing_remaining([window for row in self.rows(provider, account) for window in row.get("windows", [])])
+        windows = [window for row in self.rows(provider, account) for window in row.get("windows", [])]
+        return governing_remaining(quota_windows(provider, model, windows))
 
     def rows(self, provider: str, account: str = "") -> list[dict]:
         """This pool's readable usage rows; an empty account is the default account (or the untagged row)."""
@@ -1076,7 +1089,7 @@ def skip_reason(candidate: Candidate, access: str, usage: Usage, min_usage: floa
         if override is not None:
             floor = override
     if candidate.meter and floor > 0:
-        left = usage.lowest(candidate.provider, candidate.account)
+        left = usage.lowest(candidate.provider, candidate.account, candidate.model)
         if left is not None and left < floor:
             return f"usage {left:g}% left, below {floor:g}%"
     return ""

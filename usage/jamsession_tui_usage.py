@@ -219,17 +219,39 @@ def visible_usage(provider: str, screen: Screen) -> str | None:
             rows.extend((label, f"{quota.group(1)}% used", f"Resets: {quota.group(2).strip()}"))
         return "\n".join(rows)
     if provider == "devin":
-        quota = re.search(r"([^\n·]+)\s*·\s*(\d+(?:\.\d+)?)%\s+remaining\s*\(resets in ([^)\n]+)\)", text)
-        if not quota or not 0 <= float(quota.group(2)) <= 100:
-            return None
-        used = Decimal(100) - Decimal(quota.group(2))
-        return "\n".join((f"Subscription ({quota.group(1).strip()})", f"{used:f}% used", f"Resets: in {quota.group(3).strip()}"))
+        return devin_usage_text(text)
     if provider == "grok":
         return grok_screen_usage_text(text)
     plan = re.search(r"\bPlan\s+(\d+(?:\.\d+)?)%\s+used\b", text)
     if plan:
         return "\n".join(("Plan", f"{plan.group(1)}% used"))
     return None
+
+
+DEVIN_WINDOWS = (("Daily", "devin_daily"), ("Weekly", "devin_weekly"))
+
+
+def devin_usage_text(text: str) -> str | None:
+    """Devin's /usage panel: Daily and Weekly windows plus any extra usage balance."""
+    rows = []
+    for name, bucket in DEVIN_WINDOWS:
+        quota = re.search(rf"^\s*{name}\b[^\n%]*?(\d+(?:\.\d+)?)% used\s*·\s*resets in ([^\n│]+)", text, re.MULTILINE)
+        if not quota or not 0 <= float(quota.group(1)) <= 100:
+            return None
+        rows.extend((f"Quota: {bucket}|{name}", f"{quota.group(1)}% used", f"Resets: in {quota.group(2).strip()}"))
+    balance = re.search(r"Extra usage balance\s+\$([\d,]+(?:\.\d+)?)", text)
+    if balance:
+        rows.append(f"Extra usage balance: ${balance.group(1).replace(',', '')}")
+    return "\n".join(rows)
+
+
+def devin_banner_text(text: str) -> str | None:
+    """The startup banner's single figure, used only when the /usage panel never renders."""
+    quota = re.search(r"([^\n·]+)\s*·\s*(\d+(?:\.\d+)?)%\s+remaining\s*\(resets in ([^)\n]+)\)", text)
+    if not quota or not 0 <= float(quota.group(2)) <= 100:
+        return None
+    used = Decimal(100) - Decimal(quota.group(2))
+    return "\n".join((f"Subscription ({quota.group(1).strip()})", f"{used:f}% used", f"Resets: in {quota.group(3).strip()}"))
 
 
 def visible_claude_models(screen: Screen) -> str | None:
@@ -341,24 +363,31 @@ def muse_usage(binary: str, timeout: int) -> int:
             process.stdout.close()
 
 
+ANTIGRAVITY_LIMITS = {"Weekly Limit Remaining": ("weekly", "weekly"), "Five Hour Limit Remaining": ("five_hour", "5-hour")}
+
+
 def antigravity_usage_text(text: str) -> str | None:
-    """The supported print-mode /usage command emits tab-separated quotas."""
+    """The supported print-mode /usage command emits tab-separated quotas, one per model group and limit."""
     rows = []
     for line in text.splitlines():
         fields = line.split("\t")
-        if len(fields) != 4 or fields[1] != "Weekly Limit Remaining":
+        if len(fields) != 4 or fields[1] not in ANTIGRAVITY_LIMITS:
             continue
-        label, _, percent, reset = fields
+        label, limit, percent, reset = fields
         if not label or not re.fullmatch(r"\d+(?:\.\d+)?%", percent):
             return None
         remaining = Decimal(percent[:-1])
         if not 0 <= remaining <= 100:
             return None
         try:
-            datetime.fromisoformat(reset.replace("Z", "+00:00"))
+            when = datetime.fromisoformat(reset.replace("Z", "+00:00"))
         except ValueError:
             return None
-        rows.extend((f"Model quota: {label}", f"{100 - remaining:f}% used", f"Resets: {reset}"))
+        suffix, name = ANTIGRAVITY_LIMITS[limit]
+        group = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+        # "Quota available" groups report the epoch: no reset, not a 1970 one.
+        rows.extend((f"Quota: {group}_{suffix}|{label} ({name})", f"{100 - remaining:f}% used",
+                     f"Resets: {reset if when.year > 1970 else 'not exposed'}"))
     return "\n".join(rows) if rows else None
 
 
@@ -785,15 +814,15 @@ def main() -> int:
                         accepted_trust = True
                         send_usage_at = time.monotonic() + 3
                     result = visible_claude_models(screen) if provider == "claude-models" else visible_usage(provider, screen)
-                    if result and (sent_usage or provider == "devin"):
+                    if result and sent_usage:
                         break
                 now = time.monotonic()
                 if provider == "grok" and grok_trust_at is not None and not grok_trusted and now >= grok_trust_at:
                     os.write(master, b"\r")
                     grok_trusted = True
                     send_usage_at = now + 1.5
-                if provider != "devin" and accepted_trust and not sent_usage and now >= send_usage_at:
-                    if provider in {"muse", "grok"}:
+                if accepted_trust and not sent_usage and now >= send_usage_at:
+                    if provider in {"muse", "grok", "devin"}:
                         # Drain the slash-command menu redraw before submitting.
                         key = next(usage_keys)
                         os.write(master, key)
@@ -802,6 +831,8 @@ def main() -> int:
                     else:
                         os.write(master, b"/model\r" if provider == "claude-models" else b"/usage\r")
                         sent_usage = True
+            if not result and provider == "devin":
+                result = devin_banner_text(screen.text())
             if result:
                 if provider == "grok":
                     write_grok_tui_cache(binary, result)

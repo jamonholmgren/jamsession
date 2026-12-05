@@ -752,11 +752,12 @@ EOF
 printf '%s\n' 'plan 68% left' >"$USAGE_FIXTURES/cursor.txt"
 printf '%s\n' 'Weekly limit (Pro) 35% used Resets: Sep 8, 09:00' >"$USAGE_FIXTURES/grok.txt"
 printf '%s\n' 'Monthly AI credits 40% used' >"$USAGE_FIXTURES/copilot.txt"
-printf '%s\n' 'Subscription (Max)' '4% used' 'Resets: in 5d 8h' >"$USAGE_FIXTURES/devin.txt"
+printf '%s\n' 'Quota: devin_daily|Daily' '0% used' 'Resets: in 2h' 'Quota: devin_weekly|Weekly' '4% used' 'Resets: in 5d 8h' \
+  'Extra usage balance: $10407.22' >"$USAGE_FIXTURES/devin.txt"
 printf '%s\n' 'Observed at: 2026-10-05T12:00:00+00:00' 'Subscription window' '12% used' 'Resets: 2100-01-01T00:00:00+00:00' \
   'Subscription weekly' '25% used' 'Resets: 2100-01-02T00:00:00+00:00' >"$USAGE_FIXTURES/muse.txt"
-printf '%s\n' 'Model quota: Gemini Models' '12% used' 'Resets: 2026-10-20T06:59:20Z' \
-  'Model quota: Claude and GPT models' '0% used' 'Resets: 2026-10-20T07:24:31Z' >"$USAGE_FIXTURES/antigravity.txt"
+printf '%s\n' 'Quota: gemini_models_weekly|Gemini Models (weekly)' '12% used' 'Resets: 2026-10-20T06:59:20Z' \
+  'Quota: claude_and_gpt_models_weekly|Claude and GPT models (weekly)' '0% used' 'Resets: not exposed' >"$USAGE_FIXTURES/antigravity.txt"
 
 run_command env JAMSESSION_USAGE_FIXTURE_DIR="$USAGE_FIXTURES" "$ROOT/jamsession" usage --json
 check "aggregate usage stays complete for providers with readable quota" contains "$stdout_file" '"status":"complete"'
@@ -767,7 +768,11 @@ check "aggregate usage includes Muse subscription windows" contains "$stdout_fil
 check "aggregate usage includes Antigravity" contains "$stdout_file" '"agent":"antigravity","status":"ok"'
 run_command env JAMSESSION_USAGE_FIXTURE_DIR="$USAGE_FIXTURES" "$ROOT/jamsession" usage gemini --json
 check "Gemini usage alias resolves to Antigravity" contains "$stdout_file" '"agent":"antigravity","status":"ok"'
-check "Antigravity reports separate model group quota" contains "$stdout_file" '"label":"Claude and GPT models","used_percent":0,"remaining_percent":100'
+check "Antigravity reports separate model group quota" contains "$stdout_file" '"label":"Claude and GPT models (weekly)","used_percent":0,"remaining_percent":100'
+check "Antigravity weekly windows carry their length" contains "$stdout_file" '"remaining_percent":88,"reset_display":"2026-10-20T06:59:20Z","window_minutes":10080'
+run_command env JAMSESSION_USAGE_FIXTURE_DIR="$USAGE_FIXTURES" "$ROOT/jamsession" usage devin --json
+check "Devin reports its weekly window with its length" contains "$stdout_file" '"bucket_id":"devin_weekly","label":"Weekly","used_percent":4,"remaining_percent":96,"reset_display":"in 5d 8h","window_minutes":10080'
+check "Devin reports its extra usage balance" contains "$stdout_file" '"extra_usage_balance_usd":10407.22'
 
 # A fake Claude usage TUI: an optional trust prompt, then one input line for /usage.
 cat >"$FAKE_BIN/claude-usage-tui" <<'EOF'
@@ -854,17 +859,19 @@ cat >"$DEVIN_USAGE_TUI" <<'EOF'
 import select, sys, time
 sys.stdout.write('\033[2J\033[8;3HMax · 84.5% remaining (resets in 4d 2h)\n')
 sys.stdout.flush()
-# Startup reading must not submit even a slash command or model prompt.
-if select.select([sys.stdin], [], [], 3)[0]:
+# Only the /usage slash command may be submitted; never a model prompt.
+line = sys.stdin.readline().strip()
+if line == '/usage':
+    sys.stdout.write(' Usage\n Daily   ■■  10% used · resets in 2h\n Weekly  ■■  15.5% used · resets in 4d 2h\n')
+else:
     sys.stdout.write('UNEXPECTED_INPUT\n')
-    sys.stdout.flush()
+sys.stdout.flush()
 time.sleep(30)
 EOF
 chmod 755 "$DEVIN_USAGE_TUI"
 run_command env JAMSESSION_DEVIN_BIN="$DEVIN_USAGE_TUI" "$ROOT/jamsession" usage devin --json
-check "Devin startup quota is read without a prompt" contains "$stdout_file" '"agent":"devin","status":"ok"'
-check "Devin remaining quota is not mistaken for used quota" contains "$stdout_file" '"remaining_percent":84.5'
-check "Devin reset countdown stays provider-reported" contains "$stdout_file" '"reset_display":"in 4d 2h"'
+check "Devin usage reads its /usage panel" contains "$stdout_file" '"agent":"devin","status":"ok"'
+check "Devin weekly window comes from the panel, not the banner" contains "$stdout_file" '"bucket_id":"devin_weekly","label":"Weekly","used_percent":15.5,"remaining_percent":84.5,"reset_display":"in 4d 2h","window_minutes":10080'
 
 MUSE_USAGE_HOST="$TEMP_ROOT/muse-usage-host"
 cat >"$MUSE_USAGE_HOST" <<'EOF'

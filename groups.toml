@@ -23,6 +23,7 @@ rungs = [
 
 [group.lead]  # Jamon 2026-12-04: strict order for task leads, doctor, dispatch and reviews; next rung when a pool has under 10% left
 rungs = [
+  { provider = "antigravity", model = "opus@latest", effort = "medium" },  # agy's own Claude and GPT weekly quota; burn it first
   { provider = "antigravity", model = "neon@latest", effort = "medium" },
   { provider = "claude:personal", model = "opus@latest", effort = "medium" },
   { provider = "claude:work", model = "opus@latest", effort = "medium" },

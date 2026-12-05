@@ -10,6 +10,7 @@ CLAUDE_USAGE_DIR="$HOME/.cache/jamsession/claude-usage"
 CAPTURE_FILE=""
 CAPTURE_PID=""
 PROVIDER_WINDOWS=""
+PROVIDER_EXTRA=""
 PROVIDER_ERROR_CODE="usage_unavailable"
 PROVIDER_ERROR_MESSAGE="usage could not be read"
 
@@ -138,6 +139,9 @@ known_window_minutes() {
     current_session) printf '300' ;;
     weekly|weekly_all|weekly_fable|subscription_weekly) printf '10080' ;;
     monthly|monthly_included|monthly_auto|monthly_api|monthly_credits|monthly_premium|monthly_plan) printf '43200' ;;
+    *_weekly) printf '10080' ;;
+    *_daily) printf '1440' ;;
+    *_five_hour) printf '300' ;;
     *) printf '' ;;
   esac
 }
@@ -350,6 +354,7 @@ text_windows() {
       continue
     fi
     case "$line" in
+      'Quota: '*) heading="${line#Quota: }" ;;
       *"Current session"*) heading="current_session|Current session" ;;
       *"Current week (all models)"*) heading="weekly_all|Current week (all models)" ;;
       *"Current week (Fable)"*) heading="weekly_fable|Current week (Fable)" ;;
@@ -402,6 +407,7 @@ text_windows() {
 provider_usage() {
   local provider="$1" text
   PROVIDER_WINDOWS=""
+  PROVIDER_EXTRA=""
   PROVIDER_ERROR_CODE="usage_unavailable"
   PROVIDER_ERROR_MESSAGE="usage could not be read"
   case "$provider" in
@@ -438,6 +444,9 @@ provider_usage() {
     devin)
       text="$(tui_usage devin "$(provider_bin JAMSESSION_DEVIN_BIN devin)")" || return 1
       PROVIDER_WINDOWS="$(text_windows devin "$text")" || return 1
+      if [[ "$text" =~ Extra\ usage\ balance:\ \$([0-9]+([.][0-9]+)?) ]]; then
+        PROVIDER_EXTRA=",\"extra_usage_balance_usd\":${BASH_REMATCH[1]}"
+      fi
       ;;
     muse)
       local read_status=0
@@ -487,8 +496,8 @@ collect_provider() {
   if provider_usage "$provider"; then
     windows="$(order_usage_windows "$PROVIDER_WINDOWS")"
     printf '%s' "$windows" >"$TEMP_DIR/$slot.windows"
-    printf '%s%s,"status":"ok","windows":[%s],"error":null}' \
-      "$identity" "$fragment" "$windows" >"$TEMP_DIR/$slot.json"
+    printf '%s%s%s,"status":"ok","windows":[%s],"error":null}' \
+      "$identity" "$fragment" "$PROVIDER_EXTRA" "$windows" >"$TEMP_DIR/$slot.json"
     printf 'ok' >"$TEMP_DIR/$slot.result"
   else
     printf '%s%s,"status":"unavailable","windows":[],"error":{"code":"%s","message":"%s"}}' \

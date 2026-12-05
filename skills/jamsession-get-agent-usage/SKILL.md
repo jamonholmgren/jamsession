@@ -10,14 +10,15 @@ description: "Report provider usage, quotas, remaining capacity and reset times;
    because this task needs structured quota data rather than readiness diagnostics.
 2. Treat exit status 2 as a valid partial result and format every provider returned.
    If the command produces no valid JSON, report the command failure plainly.
-3. Omit session windows and Codex Spark primary/secondary windows. Present the
-   remaining useful quota windows in command provider order:
+3. Show only weekly windows (Jamon 2026-12-04): omit 5-hour, daily and other
+   session windows, and Codex Spark primary/secondary windows. Present the rest
+   in command provider order:
 
    | Provider | Window | Remaining | Resets | Forecast |
    | --- | --- | ---: | --- | --- |
 
-   The command lists a weekly window before a 5-hour session window. Failover
-   uses that longer window for its threshold.
+   The command still reports shorter windows; failover skips only on the
+   longest (weekly) one.
    When a row includes `account`, show that login in the Provider cell
    (`Claude (personal)`) and keep each account's windows separate. Accounts are
    different quota pools. Do not add them together. When a row includes
@@ -28,7 +29,7 @@ description: "Report provider usage, quotas, remaining capacity and reset times;
    `remaining_percent`. Do not show `used_percent`. Keep `gpt-reserve`; it is the
    Codex `base_model_inference` weekly bucket, although Codex does not expose which
    exact models or fallback path consume it. Report only Claude's
-   `All Models (weekly)` window; omit its separate Fable window. Repeat the provider name on every
+   all-models weekly window, labelled `Weekly` (never "all models"); omit its Fable window. Repeat the provider name on every
    row, including when it has multiple windows. Put a remaining-quota indicator
    immediately before the name in the Provider column: 🟢 above 70%, 🟡 above 50%
    through 70%, 🟠 above 0% through 50%, 🔴 at 0%, and ⚪️ when usage is
@@ -43,9 +44,7 @@ description: "Report provider usage, quotas, remaining capacity and reset times;
    `🎯 Just right`, and under 90% is `📈 Extra`. A window already at 0%
    remaining is `📉 Run out`. A window with 0% used is `📈 Extra`. Use an em dash
    when usage is unavailable, or when the window length or reset is unknown and
-   usage is above 0%. Antigravity exposes no window length: when it has a reset,
-   assume a 7-day window, mark its forecast with an asterisk, and say after the
-   table that the window is assumed. Early in a window the projection is noisy; say so in one
+   usage is above 0%. Early in a window the projection is noisy; say so in one
    sentence after the table when a row's window is under 20% elapsed. State the
    thresholds once after the table.
 6. Normalize every reset to Pacific time. Format dates as `Sept 14 (in 7 days)`.
@@ -64,7 +63,8 @@ description: "Report provider usage, quotas, remaining capacity and reset times;
    Python PTY. Copilot runs in a fresh temporary folder, accepts only the
    session-local trust prompt, and uses plan mode; do not substitute
    model-reported usage, session-token counts, or a private API.
-   Devin reads its startup subscription screen without a prompt. Muse uses
+   Devin submits only its `/usage` slash command and reports `Weekly` (show
+   `extra_usage_balance_usd` after the table when present). Muse uses
    its official CLI `usage/read` method, falling back to its local `/usage`
    screen in a fresh temporary folder with shell and writes disabled. Preserve
    the screen's literal as-of/reset text when no full timestamp is exposed.
@@ -72,8 +72,8 @@ description: "Report provider usage, quotas, remaining capacity and reset times;
    is unauthenticated or unused. Do not start a model turn or login/reset to
    manufacture a report.
    Antigravity (`agy`/`gemini`) reads the native print-mode `/usage` command
-   without a model turn. Report one row, `Gemini Models`. Its Claude and GPT
-   window matches Gemini, so omit it.
+   without a model turn. Report two weekly rows, `Gemini Models` and
+   `Claude and GPT Models`; they are separate pools.
 8. After the table, state how many providers returned usage out of the total.
    Mention unavailable providers in one concise sentence. If diagnostics show
    why collection failed, state that briefly; distinguish an unreadable usage

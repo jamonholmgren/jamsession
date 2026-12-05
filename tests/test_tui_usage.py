@@ -19,12 +19,16 @@ spec.loader.exec_module(reader)
 
 
 class AntigravityQuotaTests(unittest.TestCase):
-    def test_native_quota_keeps_independent_buckets_and_literal_resets(self):
-        text = 'Gemini Models\tWeekly Limit Remaining\t88%\t2026-10-20T06:59:20Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t2026-10-20T07:24:31Z\n'
+    def test_native_quota_keeps_each_group_and_limit_with_literal_resets(self):
+        text = ('Gemini Models\tWeekly Limit Remaining\t13%\t2026-12-08T06:04:18Z\n'
+                'Gemini Models\tFive Hour Limit Remaining\t95%\t2026-12-05T10:04:18Z\n'
+                'Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n'
+                'Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n')
         result = reader.antigravity_usage_text(text)
-        self.assertIn('Model quota: Gemini Models\n12% used', result)
-        self.assertIn('Model quota: Claude and GPT models\n0% used', result)
-        self.assertIn('Resets: 2026-10-20T06:59:20Z', result)
+        self.assertIn('Quota: gemini_models_weekly|Gemini Models (weekly)\n87% used\nResets: 2026-12-08T06:04:18Z', result)
+        self.assertIn('Quota: gemini_models_five_hour|Gemini Models (5-hour)\n5% used', result)
+        self.assertIn('Quota: claude_and_gpt_models_weekly|Claude and GPT models (weekly)\n0% used\nResets: not exposed', result)
+        self.assertNotIn('1970', result)
 
     def test_invalid_quota_is_not_reported(self):
         for percent in ('101%', '-1%', 'nan%', 'unknown'):
@@ -53,6 +57,24 @@ class AntigravityQuotaTests(unittest.TestCase):
         with patch.object(reader.subprocess, 'Popen', return_value=process), patch.object(reader, 'stop_process') as stop:
             self.assertEqual(reader.antigravity_usage('agy', 5), 1)
         stop.assert_called_once_with(process)
+
+
+class DevinQuotaTests(unittest.TestCase):
+    PANEL = (' Usage\n'
+             ' Daily                ■■■■■■■■  0% used · resets in 2h 4m\n'
+             ' Weekly               ■■■■■■■■  100% used · resets in 1d 2h\n'
+             ' Extra usage balance  $10407.22\n')
+
+    def test_usage_panel_reports_daily_weekly_and_balance(self):
+        self.assertEqual(reader.devin_usage_text(self.PANEL),
+                         'Quota: devin_daily|Daily\n0% used\nResets: in 2h 4m\n'
+                         'Quota: devin_weekly|Weekly\n100% used\nResets: in 1d 2h\n'
+                         'Extra usage balance: $10407.22')
+
+    def test_startup_banner_alone_is_not_the_usage_panel(self):
+        banner = ' Teams · 0% remaining (resets in 1d 2h)\n'
+        self.assertIsNone(reader.devin_usage_text(banner))
+        self.assertIn('100% used', reader.devin_banner_text(banner))
 
 
 class GrokQuotaTests(unittest.TestCase):

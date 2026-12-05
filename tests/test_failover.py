@@ -336,6 +336,20 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual([call[1] for call in calls], ["claude", "codex"])  # codex usage is unread
         self.assertIn("skipping devin claude-opus-5-5 medium (usage 10% left", reply.stderr)
 
+    def test_antigravity_skips_by_its_model_groups_weekly_window_only(self):
+        usage = failover.Usage("jamsession", live=False)
+        usage.report = {"providers": [{"agent": "antigravity", "status": "ok", "windows": [
+            {"bucket_id": "gemini_models_weekly", "remaining_percent": 5, "window_minutes": 10080},
+            {"bucket_id": "gemini_models_five_hour", "remaining_percent": 95, "window_minutes": 300},
+            {"bucket_id": "claude_and_gpt_models_weekly", "remaining_percent": 100, "window_minutes": 10080},
+            {"bucket_id": "claude_and_gpt_models_five_hour", "remaining_percent": 2, "window_minutes": 300}]}]}
+        with mock.patch.object(failover.accounts, "skip_until_reason", return_value=""), \
+                mock.patch.object(failover.accounts, "min_usage_for", return_value=None):
+            opus = failover.Candidate("antigravity", "opus@latest", "medium")
+            neon = failover.Candidate("antigravity", "neon@latest", "medium")
+            self.assertEqual(failover.skip_reason(opus, "edit", usage, 10), "")
+            self.assertIn("usage 5% left", failover.skip_reason(neon, "edit", usage, 10))
+
     def test_every_refusal_exits_75_without_printing_a_refusal_as_the_answer(self):
         plan = {name: [REFUSAL, "limit reached"] for name in ("claude", "devin", "codex")}
         reply, calls = self.run_helper(plan, "run", "claude", "new", "claude-opus-5-5", "medium", "edit", "do it")
