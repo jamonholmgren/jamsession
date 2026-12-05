@@ -1460,9 +1460,10 @@ cat >"$MUSE_HOME/.local/share/muse/model-catalog/meta.json" <<'JSON'
   {"model_id":"muse-older","visibility":"visible"}
 ]}
 JSON
-: >"$MUSE_HOME/.local/share/muse/sessions/2026/09/24/older-session/session.jsonl"
-: >"$MUSE_HOME/.local/share/muse/sessions/2026/09/25/newer-session/session.jsonl"
-: >"$MUSE_HOME/.local/share/muse/sessions/2026/09/25/newer-session/subagent/child-session/session.jsonl"
+# Set distinct log mtimes so list order does not depend on clock resolution.
+TZ=UTC0 touch -t 202609240000 "$MUSE_HOME/.local/share/muse/sessions/2026/09/24/older-session/session.jsonl"
+TZ=UTC0 touch -t 202609250000 "$MUSE_HOME/.local/share/muse/sessions/2026/09/25/newer-session/session.jsonl"
+TZ=UTC0 touch -t 202609260000 "$MUSE_HOME/.local/share/muse/sessions/2026/09/25/newer-session/subagent/child-session/session.jsonl"
 run_command env JAMSESSION_CODEX_BIN="$FAKE_BIN/codex" "$ROOT/adapters/jamsession_codex" models
 check "Codex models reads codex debug models" contains "$stdout_file" "codex-current - Codex Current - Workhorse. (efforts: low, high; default low)"
 check "Codex models excludes hidden models" sh -c "! grep -Fq codex-hidden '$stdout_file'"
