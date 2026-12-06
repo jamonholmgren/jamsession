@@ -18,7 +18,7 @@ unset JAMSESSION_HOME JAMSESSION_ADAPTER_DIR JAMSESSION_CONFIG JAMSESSION_SKILL_
   JAMSESSION_SECURITY_BIN JAMSESSION_SPEND \
   JAMSESSION_ACCOUNT_KIND JAMSESSION_ACCOUNT_NAME JAMSESSION_ACCOUNT_BACKEND \
   JAMSESSION_ACCOUNT_PROVIDER JAMSESSION_TIERS JAMSESSION_FAILOVER_STEP \
-  JAMSESSION_USAGE_CACHE
+  JAMSESSION_GROUPS JAMSESSION_ROUTES JAMSESSION_USAGE_CACHE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/jamsession-test.XXXXXX")"
@@ -433,7 +433,13 @@ case "${1:-}" in
     exec python3 "$FAKE_DEVIN_ACP" ;;
   models)
     printf '%s\n' 'Available models' 'Grok 4.6 (grok-4.6)' \
-      '  grok-4-6-medium  Grok Medium' '  grok-4-6-high  Grok High'
+      '  grok-4-6-medium  Grok Medium' '  grok-4-6-high  Grok High' \
+      'SWE-2' \
+      '  swe-2-medium  SWE-2 Medium  [262K context, Free]' \
+      '  swe-2-max  SWE-2 Max  [262K context, Free]' \
+      '  swe-2-flash-max  SWE-2 Flash Max  [262K context, Free]' \
+      '  swe-2-max-lightning  SWE-2 Max Lightning  [262K context, $7 / 1M Input]' \
+      '  fusion-auto-max  Fusion Auto  [1M context, $4 / 1M Input · Sidekick: Free]'
     exit 0 ;;
   list)
     printf '%s\n' 'id,short_id,working_directory,last_activity_at,last_activity_ago,title'
@@ -1143,6 +1149,29 @@ run_command env FAKE_LOG="$LOG" JAMSESSION_CLAUDE_BIN="$FAKE_BIN/claude" \
   "$ROOT/adapters/jamsession_claude" models
 check "Claude models reads the interactive picker" contains "$stdout_file" "Fable 5.1"
 check "Claude models prefixes picker names with CLI IDs" contains "$stdout_file" "claude-fable-5-1 - fable 5.1 - "
+
+run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" "$ROOT/jamsession" models devin --free
+check "Devin models --free keeps the standalone free models" contains "$stdout_file" 'swe-2-max  SWE-2 Max  [262K context, Free]'
+check "Devin models --free keeps their family header" contains "$stdout_file" 'SWE-2'
+check "Devin models --free drops paid lightning variants" sh -c "! grep -Fq lightning '$stdout_file'"
+check "Devin models --free drops Sidekick: Free fusion lines" sh -c "! grep -Fq fusion '$stdout_file'"
+run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" "$ROOT/jamsession" models --free devin
+check "models --free accepts the flag before the provider" contains "$stdout_file" 'swe-2-max'
+run_command env JAMSESSION_CODEX_BIN="$FAKE_BIN/codex" "$ROOT/jamsession" models codex --free
+check "Codex models --free exits cleanly with no free models" test "$status" -eq 0
+check "Codex models --free prints no catalog" test ! -s "$stdout_file"
+check "Codex models --free notes the empty result" contains "$stderr_file" 'note: no free models listed for codex'
+
+ROUTE_CONF="$TEMP_ROOT/route-env.conf"
+ROUTE_GROUPS="$TEMP_ROOT/route-env-groups.toml"
+ROUTE_ROUTES="$TEMP_ROOT/route-env-routes.toml"
+printf '%s\n' '[group.picked]' 'rungs = [{ provider = "claude", model = "opus@latest", effort = "medium" }]' >"$ROUTE_GROUPS"
+printf '%s\n' '[route.picked]' 'group = "picked"' >"$ROUTE_ROUTES"
+printf 'JAMSESSION_GROUPS="%s"\nJAMSESSION_ROUTES="%s"\n' "$ROUTE_GROUPS" "$ROUTE_ROUTES" >"$ROUTE_CONF"
+run_command env JAMSESSION_CONFIG="$ROUTE_CONF" "$ROOT/jamsession" route picked
+check "a config-set JAMSESSION_ROUTES reaches the route helper without export" test "$status" -eq 0
+check "a config-set JAMSESSION_GROUPS reaches the route helper without export" \
+  contains "$stdout_file" 'claude opus@latest medium'
 
 run_command env FAKE_LOG="$LOG" JAMSESSION_CLAUDE_BIN="$FAKE_BIN/claude" \
   JAMSESSION_PYTHON_BIN="$FAKE_BIN/claude-model-reader" \

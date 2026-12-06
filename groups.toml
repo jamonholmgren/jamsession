@@ -4,6 +4,13 @@
 # A plain `claude` rung walks the accounts in accounts.toml order. Keep this in step with tiers.toml.
 # `balance = N` makes the first N rungs peers: a new run starts on the one whose first pool has the most
 # usage left (cached reads; unread pools after known healthy ones). Prefer, panels and resumes keep this order.
+# `free = true` implies `meter = false` and skips the rung unless the provider's `models` listing marks it `Free`.
+
+[group.free]
+rungs = [
+  { provider = "devin", model = "swe-2.1@latest", effort = "max", free = true },
+  { provider = "devin", model = "swe-2-flash@latest", effort = "max", free = true },
+]
 
 [group.premium]
 rungs = [
@@ -36,7 +43,7 @@ rungs = [
 
 [group.efficient]
 rungs = [
-  { provider = "devin", model = "swe-2.1@latest", effort = "max", meter = false },
+  { provider = "devin", model = "swe-2.1@latest", effort = "max", free = true },
   { provider = "claude", model = "sonnet@latest", effort = "high" },
   { provider = "codex", model = "terra@latest", effort = "high" },
   # Fallback for implementer seats until claude:personal resets (never Fable or Opus on grok:ir).
@@ -46,7 +53,8 @@ rungs = [
 
 [group.cheap]
 rungs = [
-  { provider = "devin", model = "swe-2.1@latest", effort = "max", meter = false },
+  { provider = "devin", model = "swe-2.1@latest", effort = "max", free = true },
+  { provider = "devin", model = "swe-2-flash@latest", effort = "max", free = true },
   { provider = "codex", model = "luna@latest", effort = "max" },
   { provider = "copilot", model = "fusion", effort = "high" },  # Copilot Fusion auto-routing, balance profile (lands on Luna)
   { provider = "claude", model = "haiku@latest", effort = "max" },

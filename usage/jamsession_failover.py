@@ -31,7 +31,7 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # Adapters that refuse read access outright; failover skips them for read runs.
 EDIT_ONLY = {"devin", "copilot", "antigravity"}
 # Of those, a read run here uses edit transport with this line first instead of skipping.
-READ_BY_PROMPT = {"antigravity"}
+READ_BY_PROMPT = {"antigravity", "devin"}
 NO_WRITES = (b"Do not modify, create, delete, rename, format, stage, or commit files; "
              b"do not run state-changing commands.\n\n")
 DEFAULT_MIN_USAGE = 25.0
@@ -86,6 +86,32 @@ def family_name(model: str) -> str:
 def family_of_id(model: str) -> str:
     key = model.strip().lower()
     return next((name for name, pattern in FAMILIES.items() if pattern.fullmatch(key)), "")
+
+
+FREE_MODEL_LINE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s{2,}.*\[(?:[^\[\]$]*,\s*)?Free\]\s*$")
+
+
+def free_models(listing: str, harness: str = "") -> set[str]:
+    """Model IDs explicitly marked Free in a harness's models listing (excludes paid and Sidekick: Free)."""
+    return {match.group(1).lower() for line in listing.splitlines()
+            if (match := FREE_MODEL_LINE.match(line))}
+
+
+def filter_free_listing(listing: str, harness: str = "") -> str:
+    """Return only Free-marked model lines from a catalog listing, keeping their family headers."""
+    header = ""
+    out: list[str] = []
+    for line in listing.splitlines():
+        if FREE_MODEL_LINE.match(line):
+            if header:
+                if out:
+                    out.append("")
+                out.append(header)
+                header = ""
+            out.append(line)
+        elif line and not line[0].isspace():
+            header = line
+    return "\n".join(out) + ("\n" if out else "")
 
 
 def newest(listing: str, family: str) -> str:
@@ -152,8 +178,43 @@ class Latest:
         if not found:
             raise Unresolved(f"{harness} does not serve {family}")
         cache[key] = {"id": found, "at": time.time()}
+        cache[f"{harness}/@free"] = {"ids": sorted(free_models(listing, harness)), "at": time.time()}
         self.save(cache)
         return found
+
+    def free_ids(self, harness: str) -> set[str] | None:
+        """The harness's Free-marked model IDs, cached like resolutions; None when unverifiable."""
+        cache = self.load()
+        entry = cache.get(f"{harness}/@free")
+        if entry and time.time() - float(entry.get("at", 0)) < self.ttl and isinstance(entry.get("ids"), list):
+            return {str(x).lower() for x in entry["ids"]}
+        if harness not in self.listings:
+            try:
+                self.listings[harness] = self.lister(harness)
+            except (OSError, subprocess.SubprocessError, Failure):
+                self.listings[harness] = None
+        listing = self.listings[harness]
+        if listing is None:
+            if entry and isinstance(entry.get("ids"), list):
+                print(f"note: could not list {harness} models; using last cached free list", file=sys.stderr)
+                return {str(x).lower() for x in entry["ids"]}
+            return None
+        found = free_models(listing, harness)
+        cache[f"{harness}/@free"] = {"ids": sorted(found), "at": time.time()}
+        self.save(cache)
+        return found
+
+    def is_free(self, harness: str, model: str, effort: str) -> bool | None:
+        """Whether the listing marks this resolved model Free; None when the list cannot be read."""
+        ids = self.free_ids(harness)
+        if ids is None:
+            return None
+        norm = re.sub(r"[._]", "-", model.lower())
+        eff = effort.lower()
+        if eff and eff != "default" and not norm.endswith(f"-{eff}"):
+            qualified = f"{norm}-{eff}"
+            return qualified in ids or (harness != "devin" and model.lower() in ids)
+        return model.lower() in ids or norm in ids
 
 
 def list_models(harness: str) -> str:
@@ -174,6 +235,7 @@ class Candidate:
     model: str
     effort: str
     meter: bool = True
+    free: bool = False  # rung claimed Free; verified against the harness's models listing
     name: str = ""  # tiers-table model name, when known
     tier: str = ""
     account: str = ""  # empty means the provider's default account, if it has one
@@ -191,6 +253,8 @@ class Candidate:
             text += f" archetype={self.archetype}"
         if not self.meter:
             text += " meter=false"
+        if self.free:
+            text += " free=true"
         return text
 
 
@@ -275,9 +339,12 @@ def find_model(table: dict, provider: str, model: str) -> str:
 
 def via_candidates(table: dict, name: str, effort: str) -> list[Candidate]:
     _, tier = tier_of(table)[name]
-    return [Candidate(via["harness"], via["id"], via.get("efforts", {}).get(effort, effort),
-                      via.get("meter", True), name, tier, str(via.get("account") or ""))
-            for via in table["model"][name]["via"]]
+    def candidate(via: dict) -> "Candidate":
+        free = bool(via.get("free", False))
+        return Candidate(via["harness"], via["id"], via.get("efforts", {}).get(effort, effort),
+                         via.get("meter", not free), free=free, name=name, tier=tier,
+                         account=str(via.get("account") or ""))
+    return [candidate(via) for via in table["model"][name]["via"]]
 
 
 def tier_models(table: dict, start: str, allow_lower: bool, lowest_tier: str = "") -> list[str]:
@@ -349,7 +416,8 @@ def ladder(table: dict, provider: str, model: str, effort: str, allow_lower: boo
     first.name, first.tier = name, tier_of(table)[name][1]
     for via in table["model"][name]["via"]:
         if via["harness"] == provider and accounts.pools_match(account, str(via.get("account") or ""), provider):
-            first.meter = via.get("meter", True)
+            first.free = bool(via.get("free", False))
+            first.meter = via.get("meter", not first.free)
             break
     rest = [candidate for other in tier_models(table, name, allow_lower, lowest_tier)
             for candidate in via_candidates(table, other, effort)
@@ -392,7 +460,9 @@ def rung(entry: dict) -> Candidate:
             provider, account = accounts.split_spec(provider)
         except accounts.AccountError as error:
             raise Failure(str(error)) from None
-    return Candidate(provider, entry["model"], entry.get("effort", "default"), entry.get("meter", True), account=account)
+    free = bool(entry.get("free", False))
+    return Candidate(provider, entry["model"], entry.get("effort", "default"), entry.get("meter", not free),
+                     free=free, account=account)
 
 
 def groups_path() -> Path:
@@ -462,10 +532,12 @@ BALANCE_MAX_AGE = 4 * 3600  # an older cached row counts as unread
 
 
 def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tuple[int, float]:
-    """(0, -left) known and healthy, (1, 0) unread or stale, (2, 0) refused or below its floor.
+    """(-1, 0) free, (0, -left) known and healthy, (1, 0) unread or stale, (2, 0) refused or below its floor.
     Reads the usage cache only; a stale row starts the lock-guarded background refresh."""
     if rung_unavailable(candidate, usage, min_usage):
         return 2, 0.0
+    if candidate.free:
+        return -1, 0.0
     if not candidate.meter:
         return 1, 0.0
     rows = usage.rows(candidate.provider, candidate.account)
@@ -1112,6 +1184,14 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
         except Unresolved as error:
             print(f"failover: skipping {candidate.label()} ({error})", file=sys.stderr)
             continue
+        if candidate.free:
+            free_state = latest.is_free(candidate.provider, candidate.model, candidate.effort)
+            if free_state is None:
+                print(f"failover: skipping {candidate.label()} (could not verify Free status)", file=sys.stderr)
+                continue
+            if not free_state:
+                print(f"failover: skipping {candidate.label()} (not listed as Free)", file=sys.stderr)
+                continue
         try:
             blocked = accounts.unavailable_reason(candidate.provider, candidate.account)
         except accounts.AccountError as error:
@@ -1195,6 +1275,14 @@ def main(argv: list[str]) -> int:
             raise Failure("resolve needs <harness> <model>")
         print(Latest().resolve(*rest))
         return 0
+    if command == "filter-free":
+        if len(rest) > 1:
+            raise Failure("filter-free takes at most one provider name")
+        filtered = filter_free_listing(sys.stdin.read(), rest[0] if rest else "")
+        if not filtered:
+            return 1
+        sys.stdout.write(filtered)
+        return 0
     if command == "route":
         if len(rest) != 1:
             raise Failure("route needs <name> [--json]")
@@ -1224,7 +1312,8 @@ def main(argv: list[str]) -> int:
             print(json.dumps([candidate_json(c) for c in candidates]))
         else:
             for candidate in candidates:
-                print(f"{candidate.tier or '-'}  {candidate.label()}" + ("" if candidate.meter else " meter=false"))
+                print(f"{candidate.tier or '-'}  {candidate.label()}" + ("" if candidate.meter else " meter=false")
+                      + (" free=true" if candidate.free else ""))
         return 0
     if command == "run":
         if options["route"]:

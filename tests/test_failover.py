@@ -197,6 +197,36 @@ class LatestTests(unittest.TestCase):
         with self.assertRaises(failover.Failure):
             self.latest({}).resolve("codex", "gpt@latest")
 
+    def test_free_models_parses_only_explicit_free_tags(self):
+        listing = ("Available models\n"
+                   "  swe-2-max  SWE-2 Max  [262K context, Free]\n"
+                   "  swe-2-flash-max  SWE-2 Flash Max  [Free]\n"
+                   "  swe-2-max-lightning  SWE-2 Max Lightning  [262K context, $7 / 1M Input]\n"
+                   "  fusion-auto-max  Fusion Auto  [1M context, $4 / 1M Input · Sidekick: Free]\n"
+                   "  gpt-6-luna-high  Luna High\n")
+        self.assertEqual(failover.free_models(listing), {"swe-2-max", "swe-2-flash-max"})
+
+    def test_filter_free_listing_keeps_only_free_lines_under_their_headers(self):
+        listing = ("Devin models\n"
+                   "Grok 4.6 (grok-4.6)\n"
+                   "  grok-4-6-medium  Grok Medium  [256K context, $5 / 1M Input]\n"
+                   "SWE-2\n"
+                   "  swe-2-medium  SWE-2 Medium  [262K context, Free]\n"
+                   "  swe-2-max-lightning  SWE-2 Max Lightning  [262K context, $7 / 1M Input]\n"
+                   "  swe-2-max  SWE-2 Max  [262K context, Free]\n"
+                   "Fusion\n"
+                   "  fusion-auto-max  Fusion Auto  [1M context, $4 / 1M Input · Sidekick: Free]\n"
+                   "SWE-2 Flash\n"
+                   "  swe-2-flash-max  SWE-2 Flash Max  [262K context, Free]\n")
+        self.assertEqual(failover.filter_free_listing(listing, "devin"),
+                         "SWE-2\n"
+                         "  swe-2-medium  SWE-2 Medium  [262K context, Free]\n"
+                         "  swe-2-max  SWE-2 Max  [262K context, Free]\n"
+                         "\n"
+                         "SWE-2 Flash\n"
+                         "  swe-2-flash-max  SWE-2 Flash Max  [262K context, Free]\n")
+        self.assertEqual(failover.filter_free_listing("  gpt-6-luna-high  Luna High\n"), "")
+
 
 def table():
     return failover.load_tiers(ROOT / "tiers.toml")
@@ -258,8 +288,19 @@ sys.exit(status)
 # What each fake harness lists for `<family>@latest`.
 LISTINGS = {
     "claude": "claude-opus-5-5\nclaude-sonnet-5-5\nclaude-fable-5-2\nclaude-haiku-5-5",
-    "devin": "claude-opus-5-5-medium\ngpt-6-1-sol-high\ngpt-6-astra-high\ngrok-4-7-high\nclaude-sonnet-5-5-high\n"
-             "gpt-6-1-terra-high\nmuse-wonder-1-0-high\nswe-2-max\ngpt-6-luna-high",
+    "devin": "Devin models\n  claude-opus-5-5-medium  Opus 5.5 Medium  [1M context, $15 / 1M Input]\n"
+             "  gpt-6-1-sol-high  Sol High  [1M context, $10 / 1M Input]\n"
+             "  gpt-6-astra-high  Astra High  [1M context, $10 / 1M Input]\n"
+             "  grok-4-7-high  Grok 4.7 High  [256K context, $5 / 1M Input]\n"
+             "  claude-sonnet-5-5-high  Sonnet 5.5 High  [1M context, $3 / 1M Input]\n"
+             "  gpt-6-1-terra-high  Terra High  [1M context, $2 / 1M Input]\n"
+             "  muse-wonder-1-0-high  Wonder High  [256K context, $6 / 1M Input]\n"
+             "  gpt-6-luna-high  Luna High  [1M context, $1 / 1M Input]\n"
+             "  swe-2-medium  SWE-2 Medium  [262K context, Free]\n"
+             "  swe-2-max  SWE-2 Max  [262K context, Free]\n"
+             "  swe-2-flash-max  SWE-2 Flash Max  [262K context, Free]\n"
+             "  swe-2-max-lightning  SWE-2 Max Lightning  [262K context, $7 / 1M Input]\n"
+             "  fusion-auto-max  Fusion Auto  [1M context, $4 / 1M Input · Sidekick: Free]",
     "cursor": "claude-opus-5-5-medium - Opus\ngrok-4.7-high - Grok\nclaude-sonnet-5-5-high - Sonnet",
     "codex": "gpt-6.2-sol - Sol\ngpt-6.1-sol - Sol\ngpt-6.2-astra - Astra\ngpt-6.1-terra - Terra",
     "grok": "* grok-4.7 (default)",
@@ -372,9 +413,25 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual([call[1] for call in calls], ["codex"])
 
     def test_read_runs_skip_edit_only_harnesses(self):
-        reply, calls = self.run_helper({"claude": [REFUSAL, ""]},
-                                       "run", "claude", "new", "claude-opus-5-5", "medium", "read", "look")
-        self.assertEqual([call[1] for call in calls], ["claude", "codex"])
+        # copilot stays edit-only (it is not in READ_BY_PROMPT), so a read run skips it.
+        self.routes.write_text(
+            "[route.review]\nrungs = [\n"
+            '  { provider = "copilot", model = "fusion", effort = "high" },\n'
+            '  { provider = "claude", model = "claude-opus-5-5", effort = "medium" },\n'
+            "]\n")
+        reply, calls = self.run_helper({}, "run", "--route", "review", "new", "read", "look")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual([call[1] for call in calls], ["claude"])
+        self.assertIn("read access unsupported", reply.stderr)
+
+    def test_a_read_run_on_devin_uses_edit_with_a_no_writes_line(self):
+        reply, calls = self.run_helper({}, "run", "devin", "new", "grok-4.7", "medium", "read", "look")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(calls[0][1], "devin")
+        self.assertEqual(calls[0][5], "edit")
+        self.assertEqual(calls[0][6], "-")
+        self.assertTrue(calls[0][-1].startswith("Do not modify"))
+        self.assertTrue(calls[0][-1].endswith("look"))
 
     def test_a_read_run_on_antigravity_uses_edit_with_a_no_writes_line(self):
         reply, calls = self.run_helper({}, "run", "antigravity", "new", "gemini-4-neon", "medium", "read", "look")
@@ -384,6 +441,77 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual(calls[0][6], "-")
         self.assertTrue(calls[0][-1].startswith("Do not modify"))
         self.assertTrue(calls[0][-1].endswith("look"))
+
+    def listing_override(self, harness, listing):
+        adapter = self.adapters / f"jamsession_{harness}"
+        adapter.write_text(f"#!/bin/sh\n[ \"$1\" = models ] && printf '%s\\n' '{listing}'\n")
+        adapter.chmod(0o755)
+
+    def use_shipped_groups(self):
+        os.environ["JAMSESSION_GROUPS"] = str(ROOT / "groups.toml")
+        self.addCleanup(os.environ.pop, "JAMSESSION_GROUPS", None)
+
+    def test_a_free_rung_runs_despite_low_usage_when_the_catalog_marks_it_free(self):
+        self.use_shipped_groups()
+        low = [{"agent": "devin", "status": "ok", "windows": [{"remaining_percent": 5}]}]
+        reply, calls = self.run_helper({"devin": [0, "answer"]},
+                                       "run", "--route", "group:cheap", "new", "edit", "hi", usage=low)
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(calls[0][1:4], ["devin", "new", "swe-2"])
+
+    def test_a_free_rung_is_skipped_when_the_catalog_stops_marking_it_free(self):
+        self.use_shipped_groups()
+        paid = LISTINGS["devin"].replace("[262K context, Free]", "[262K context, $7 / 1M Input]")
+        self.listing_override("devin", paid)
+        reply, calls = self.run_helper({"claude": [REFUSAL, ""], "codex": [0, "answer"]},
+                                       "run", "--route", "group:efficient", "new", "edit", "hi")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertIn("not listed as Free", reply.stderr)
+        self.assertEqual([call[1] for call in calls], ["claude", "codex"])
+        self.calls.unlink()
+        reply, calls = self.run_helper({}, "run", "--route", "group:free", "new", "edit", "hi")
+        self.assertEqual(reply.returncode, REFUSAL)
+        self.assertEqual(calls, [])
+        self.assertIn("all routes refused", reply.stderr)
+
+    def test_a_free_rung_fails_closed_when_the_listing_cannot_be_read(self):
+        self.routes.write_text(
+            "[route.impl]\nrungs = [\n"
+            '  { provider = "devin", model = "swe-2-max", effort = "max", free = true },\n'
+            '  { provider = "codex", model = "gpt-6.2-sol", effort = "high" },\n'
+            "]\n")
+        adapter = self.adapters / "jamsession_devin"
+        adapter.write_text("#!/bin/sh\nexit 1\n")
+        reply, calls = self.run_helper({"codex": [0, "answer"]},
+                                       "run", "--route", "impl", "new", "edit", "hi")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertIn("could not verify Free status", reply.stderr)
+        self.assertEqual([call[1] for call in calls], ["codex"])
+
+    def test_balance_rank_puts_a_free_rung_ahead_of_healthy_metered_pools(self):
+        usage = failover.Usage("jamsession", live=False)
+        usage.age = 0
+        usage.report = {"providers": [{"agent": "claude", "status": "ok",
+                                       "windows": [{"remaining_percent": 95, "window_minutes": 10080}]}]}
+        free_rung = failover.Candidate("devin", "swe-2-max", "max", meter=False, free=True)
+        metered = failover.Candidate("claude", "claude-opus-5-5", "medium")
+        with mock.patch.object(failover, "rung_unavailable", return_value=False):
+            self.assertEqual(failover.balance_rank(free_rung, usage, 25), (-1, 0.0))
+            self.assertEqual(failover.balance_rank(metered, usage, 25), (0, -95.0))
+
+    def test_the_shipped_groups_file_expands_group_free_and_group_cheap(self):
+        self.use_shipped_groups()
+        reply, _ = self.run_helper({}, "route", "group:free")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(reply.stdout,
+                         "devin swe-2.1@latest max archetype=group:free meter=false free=true\n"
+                         "devin swe-2-flash@latest max archetype=group:free meter=false free=true\n")
+        reply, _ = self.run_helper({}, "route", "group:cheap")
+        lines = reply.stdout.splitlines()
+        self.assertEqual(lines[0],
+                         "devin swe-2.1@latest max archetype=group:cheap meter=false free=true")
+        self.assertEqual(lines[1],
+                         "devin swe-2-flash@latest max archetype=group:cheap meter=false free=true")
 
     def test_a_route_capped_at_tier_c_never_reaches_d_or_f(self):
         self.routes.write_text('[route.night]\ntier = "B"\neffort = "medium"\nlowest_tier = "C"\n')

@@ -26,10 +26,10 @@ if [ -f "$JAMSESSION_CONFIG" ]; then
   # shellcheck source=/dev/null
   source "$JAMSESSION_CONFIG"
 fi
-# A user tiers file is private. Export it only when the config set it.
-if [ -n "${JAMSESSION_TIERS:-}" ]; then
-  export JAMSESSION_TIERS
-fi
+# User routing files are private. Export them only when the config set them.
+[ -z "${JAMSESSION_TIERS:-}" ] || export JAMSESSION_TIERS
+[ -z "${JAMSESSION_GROUPS:-}" ] || export JAMSESSION_GROUPS
+[ -z "${JAMSESSION_ROUTES:-}" ] || export JAMSESSION_ROUTES
 export JAMSESSION_CODEX_BIN JAMSESSION_CLAUDE_BIN JAMSESSION_CURSOR_BIN \
   JAMSESSION_GROK_BIN JAMSESSION_COPILOT_BIN JAMSESSION_DEVIN_BIN JAMSESSION_MUSE_BIN \
   JAMSESSION_ANTIGRAVITY_BIN
@@ -56,7 +56,7 @@ Usage:
   jamsession watch <file> <text> [<provider> <session>] [--timeout <seconds>]
   jamsession list <provider> [count]
   jamsession which <provider> [session]
-  jamsession models <provider>
+  jamsession models <provider[:account]> [--free]
   jamsession usage [provider[:account]] [--json]
   jamsession accounts add <claude|codex|grok> <name> [--link] [--kind api] [--budget <usd>] [--keychain KEY=service]
   jamsession accounts list
@@ -944,6 +944,22 @@ launch_exec() {
   exec env ${ACCOUNT_UNSET[@]+"${ACCOUNT_UNSET[@]}"} ${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"} "$@"
 }
 
+# `models --free` keeps only the catalog lines the provider tags Free, under
+# their family headers. An adapter failure propagates; no matches is a note.
+exec_with_free_filter() {
+  local adapter="$1" subcommand="$2" listing status=0
+  command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1 || die "models --free needs python3"
+  listing="$(env ${ACCOUNT_UNSET[@]+"${ACCOUNT_UNSET[@]}"} ${ACCOUNT_ENV[@]+"${ACCOUNT_ENV[@]}"} \
+    "$adapter" "$subcommand")" || status=$?
+  [ "$status" -eq 0 ] || exit "$status"
+  printf '%s\n' "$listing" | "${JAMSESSION_PYTHON_BIN:-python3}" "$(failover_helper)" filter-free "$PROVIDER" || status=$?
+  if [ "$status" -eq 1 ]; then
+    printf 'note: no free models listed for %s\n' "$PROVIDER" >&2
+    exit 0
+  fi
+  exit "$status"
+}
+
 account_session_tap() {
   local line
   while IFS= read -r line || [ -n "$line" ]; do
@@ -1590,10 +1606,12 @@ EOF
       ;;
     list|models|which)
       cat <<EOF
-Usage: jamsession $1 <provider>$([ "$1" = which ] && printf ' [session]')
+Usage: jamsession $1 <provider>$([ "$1" = which ] && printf ' [session]')$([ "$1" = models ] && printf ' [--free]')
 
 $(if [ "$1" = which ]; then
   printf '%s\n' "Shows the local transcript store and safe access instructions. Pass a provider-native session ID when you want its exact file or lookup guidance. This is read-only discovery; providers may use JSONL, directories, or SQLite."
+elif [ "$1" = models ]; then
+  printf '%s\n' "Runs the provider's native models operation. --free keeps only the catalog lines the provider tags Free, under their family headers."
 else
   printf '%s\n' "Runs the provider's native $1 operation."
 fi)
@@ -1769,13 +1787,32 @@ case "$command_name" in
     exec "$adapter" which "$@"
     ;;
   models)
-    [ $# -eq 1 ] || die "$command_name needs <provider[:account]>"
-    split_provider "$1"
+    provider_arg=""
+    only_free=0
+    for arg in "$@"; do
+      case "$arg" in
+        --free)
+          [ "$only_free" -eq 0 ] || die "$command_name needs <provider[:account]> [--free]"
+          only_free=1
+          ;;
+        --*)
+          die "$command_name needs <provider[:account]> [--free]"
+          ;;
+        *)
+          [ -z "$provider_arg" ] || die "$command_name needs <provider[:account]> [--free]"
+          provider_arg="$arg"
+          ;;
+      esac
+    done
+    [ -n "$provider_arg" ] || die "$command_name needs <provider[:account]> [--free]"
+    split_provider "$provider_arg"
     adapter="$(require_adapter "$PROVIDER")"
     if [ -n "$ACCOUNT_NAME" ]; then
       prepare_account new new
+      [ "$only_free" -eq 0 ] || exec_with_free_filter "$adapter" "$command_name"
       launch_exec "$adapter" "$command_name"
     fi
+    [ "$only_free" -eq 0 ] || exec_with_free_filter "$adapter" "$command_name"
     exec "$adapter" "$command_name"
     ;;
   usage)

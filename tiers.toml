@@ -22,6 +22,8 @@
 # `efforts` maps a requested effort to one this harness accepts; unlisted
 # efforts pass through. `meter = false` means `jamsession usage` does not track
 # this pool (SWE-2.1 and SWE-2 Flash, free for now), so low usage never skips it.
+# `free = true` implies `meter = false` and also skips the via when the catalog
+# no longer marks the model `Free`.
 
 tiers = [
   # Tiers follow groups.toml: A premium, B daily, C efficient, D cheap, E token burners.
@@ -84,7 +86,7 @@ via = [
 
 [model."swe-2.1"]
 via = [
-  { harness = "devin", id = "swe-2.1@latest", meter = false },
+  { harness = "devin", id = "swe-2.1@latest", free = true },
 ]
 
 [model.luna]
@@ -112,7 +114,7 @@ via = [
 
 [model.swe-2-flash]
 via = [
-  { harness = "devin", id = "swe-2-flash@latest", meter = false, efforts = { low = "medium", xhigh = "max" } },
+  { harness = "devin", id = "swe-2-flash@latest", free = true, efforts = { low = "medium", xhigh = "max" } },
 ]
 
 [model.spark]
