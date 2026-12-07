@@ -1,10 +1,5 @@
-# Model tiers for `jamsession run --failover` and tier routes. Edit freely; to
-# keep your own copy across updates, point JAMSESSION_TIERS at it (for example
-# in jamsession.conf).
-#
-# Tiers run best and costliest first. Failover never moves to an earlier tier,
-# and moves to a later one only with --allow-lower. Within a tier, models are
-# tried in the order listed.
+# The model catalog for `jamsession run --failover`: which harnesses serve each model.
+# Tiers and their order live in groups.toml. Edit freely; JAMSESSION_MODELS points at your own copy.
 #
 # Each model's `via` lists the harnesses that serve it, in the order failover
 # tries them after the one requested: Devin first, then the native harness,
@@ -22,18 +17,6 @@
 # `efforts` maps a requested effort to one this harness accepts; unlisted
 # efforts pass through. `meter = false` means `jamsession usage` does not track
 # this pool (SWE-2.1 and SWE-2 Flash, free for now), so low usage never skips it.
-
-tiers = [
-  # Tiers follow groups.toml: A premium, B daily, C efficient, D cheap, E token burners.
-  # A model sits in one tier only, so Neon (premium and daily) is in A, and SWE-2.1 in C.
-  { name = "A", models = ["fable", "astra", "neon"] },
-  { name = "B", models = ["opus", "sol"] },
-  { name = "C", models = ["swe-2.1", "sonnet", "terra"] },
-  { name = "D", models = ["luna", "fusion", "haiku"] },
-  # Grok and Wonder have their own pools; Wonder runs only at high.
-  { name = "E", models = ["grok", "wonder"] },
-  { name = "F", models = ["swe-2-flash", "spark"] },
-]
 
 [model.fable]
 via = [

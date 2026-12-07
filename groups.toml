@@ -1,11 +1,17 @@
 # Model groups: Jamon's ranked fallback ladders, best first. The effort on each rung is its default.
 # A route names a group (`group = "daily"`, optional `prefer = { provider, model, effort }` to move one model
 # to the front); `group:<name>` also works wherever an archetype name or a route name is accepted.
-# A plain `claude` rung walks the accounts in accounts.toml order. Keep this in step with tiers.toml.
+# A plain `claude` rung walks the accounts in accounts.toml order. models.toml says which harnesses serve each model.
 # `balance = N` makes the first N rungs peers: a new run starts on the one whose first pool has the most
 # usage left (cached reads; unread pools after known healthy ones). Prefer, panels and resumes keep this order.
+#
+# `tiers` names the groups that are tiers, best first: `jamsession run <tier> <new|session> <read|edit> <prompt>`
+# runs one in place of a provider and model, and `--failover` falls only to later tiers. A model can sit in two
+# tiers at different efforts (Neon xhigh is premium, Neon medium is daily).
+tiers = ["premium", "daily", "efficient", "cheap"]
 
 [group.premium]
+balance = 3  # a new run starts on whichever has the most usage left
 rungs = [
   { provider = "claude", model = "fable@latest", effort = "medium" },
   { provider = "codex", model = "astra@latest", effort = "high" },
@@ -14,7 +20,7 @@ rungs = [
 ]
 
 [group.daily]
-balance = 2  # Neon and Opus are interchangeable for daily work
+balance = 3  # a new run starts on whichever has the most usage left
 rungs = [
   { provider = "antigravity", model = "neon@latest", effort = "medium" },
   { provider = "claude", model = "opus@latest", effort = "medium" },

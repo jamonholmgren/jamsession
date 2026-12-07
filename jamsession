@@ -26,9 +26,12 @@ if [ -f "$JAMSESSION_CONFIG" ]; then
   # shellcheck source=/dev/null
   source "$JAMSESSION_CONFIG"
 fi
-# A user tiers file is private. Export it only when the config set it.
-if [ -n "${JAMSESSION_TIERS:-}" ]; then
-  export JAMSESSION_TIERS
+# A user models or groups file is private. Export it only when the config set it.
+if [ -n "${JAMSESSION_MODELS:-}" ]; then
+  export JAMSESSION_MODELS
+fi
+if [ -n "${JAMSESSION_GROUPS:-}" ]; then
+  export JAMSESSION_GROUPS
 fi
 export JAMSESSION_CODEX_BIN JAMSESSION_CLAUDE_BIN JAMSESSION_CURSOR_BIN \
   JAMSESSION_GROK_BIN JAMSESSION_COPILOT_BIN JAMSESSION_DEVIN_BIN JAMSESSION_MUSE_BIN \
@@ -43,6 +46,7 @@ jamsession — one small interface for coding-agent CLIs
 Usage:
   jamsession run [--worksheet <path>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
   jamsession run --failover [--allow-lower | --lowest-tier <tier>] [--min-usage <percent>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
+  jamsession run [--allow-lower | --lowest-tier <tier>] <tier> <new|session> <read|edit> <prompt>
   jamsession run --route <name> <new|session> <read|edit> <prompt>
   jamsession route <name> [--json]
   jamsession tiers [<provider> <model> <effort>] [--allow-lower] [--json]
@@ -501,6 +505,7 @@ uninstall_command() {
 compact_usage() {
   cat >&2 <<'EOF'
 Usage: jamsession run [--worksheet <path>] [--failover [--allow-lower | --lowest-tier <tier>] [--min-usage <n>]] <provider> <new|session> <model> <effort> <read|edit> <prompt>
+       jamsession run [--worksheet <path>] <tier> <new|session> <read|edit> <prompt>
        jamsession run [--worksheet <path>] --route <name> <new|session> <read|edit> <prompt>
        jamsession route <name> [--json]
        jamsession tiers [<provider> <model> <effort>] [--allow-lower] [--json]
@@ -1378,9 +1383,10 @@ session is refused. See `jamsession help accounts`.
 
 A provider refusal (spend, usage or rate limit, quota, or auth failure) exits 75
 with a `refusal: <limit|auth>: ...` line. `--failover` then retries the same
-model through its other harnesses (Devin first), then the rest of its tier from
-tiers.toml (JAMSESSION_TIERS overrides it). `--allow-lower` permits cheaper
-tiers and `--lowest-tier <tier>` only down to that tier; never costlier ones.
+model through its other harnesses in models.toml (JAMSESSION_MODELS overrides
+it), then the rest of its tier: the groups.toml group holding it at that effort.
+`--allow-lower` permits cheaper tiers and `--lowest-tier <tier>` only down to
+that tier; never costlier ones.
 A route takes `allow_lower` or `lowest_tier` the same way. A pool `jamsession
 usage` shows below `--min-usage` percent (default 25) is skipped before it is
 tried, including the one you named. `--min-usage 0` tries every pool. A via
@@ -1396,6 +1402,9 @@ model, effort }` to move one model first, or `size` for a panel of distinct
 models) to use a ladder from groups.toml (JAMSESSION_GROUPS overrides it);
 `group:<name>` also works as a route or archetype name; a group's `balance = N`
 starts new runs on whichever of its first N rungs has the most cached usage left.
+`run <tier> <new|session> <read|edit> <prompt>` runs a tier (premium, daily,
+efficient, cheap: groups.toml `tiers`) in place of provider, model and effort;
+`jamsession tiers` lists them.
 A read run on
 Antigravity uses edit transport with a no-writes line first.
 EOF
@@ -1726,9 +1735,10 @@ case "$command_name" in
         *) break ;;
       esac
     done
-    if [ "${#failover_args[@]}" -gt 0 ]; then
+    # Four arguments name a tier (groups.toml `tiers`) in place of provider, model and effort.
+    if [ "${#failover_args[@]}" -gt 0 ] || [ $# -eq 4 ]; then
       [ -z "$WORKSHEET" ] || failover_args+=(--worksheet "$WORKSHEET")
-      failover_exec run run "${failover_args[@]}" "$@"
+      failover_exec run run ${failover_args[@]+"${failover_args[@]}"} "$@"
     fi
     [ $# -eq 6 ] || die "run needs [--worksheet <path>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>"
     split_provider "$1"

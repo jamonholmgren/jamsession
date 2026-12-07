@@ -14,8 +14,9 @@ in its group and report the change.
 Work picks a group; a group is Jamon's ranked fallback list, and the effort
 shown is each rung's default. Always use the latest model in each family;
 configs say `<family>@latest`. Prefer each model's native harness. Jam Session's
-`groups.toml` holds these groups (`jamsession route group:<name>`), and
-`tiers.toml` keeps failover in step with them. Claude rungs try the accounts in
+`groups.toml` holds these groups (`jamsession route group:<name>`); premium,
+daily, efficient and cheap are its tiers, best first, so `jamsession run <tier>
+<new|session> <read|edit> <prompt>` picks the model for you. Claude rungs try the accounts in
 `accounts.toml` order (personal, then work, then api); a login account's
 `min_usage` replaces the 25% skip, using the weekly window.
 
