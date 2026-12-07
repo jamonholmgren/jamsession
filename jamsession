@@ -30,6 +30,9 @@ fi
 if [ -n "${JAMSESSION_MODELS:-}" ]; then
   export JAMSESSION_MODELS
 fi
+if [ -n "${JAMSESSION_TIERS:-}" ]; then
+  export JAMSESSION_TIERS
+fi
 if [ -n "${JAMSESSION_GROUPS:-}" ]; then
   export JAMSESSION_GROUPS
 fi

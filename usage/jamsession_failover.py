@@ -206,8 +206,9 @@ def load_toml(path: Path) -> dict:
 
 
 def models_path() -> Path:
-    if os.environ.get("JAMSESSION_MODELS"):
-        return Path(os.environ["JAMSESSION_MODELS"])
+    for name in ("JAMSESSION_MODELS", "JAMSESSION_TIERS"):  # an old tiers file still works as a catalog
+        if os.environ.get(name):
+            return Path(os.environ[name])
     here = Path(__file__).resolve().parent
     for candidate in (Path(os.environ.get("JAMSESSION_HOME", "")) / "models.toml", here.parent / "models.toml"):
         if candidate.is_file():
