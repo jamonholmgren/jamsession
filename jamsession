@@ -49,7 +49,7 @@ jamsession — one small interface for coding-agent CLIs
 Usage:
   jamsession run [--worksheet <path>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
   jamsession run --failover [--allow-lower | --lowest-tier <tier>] [--min-usage <percent>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
-  jamsession run [--allow-lower | --lowest-tier <tier>] <tier> <new|session> <read|edit> <prompt>
+  jamsession run [--allow-lower | --lowest-tier <tier>] [--avoid=<family,...>] <tier> <new|session> <read|edit> <prompt>
   jamsession run --route <name> <new|session> <read|edit> <prompt>
   jamsession route <name> [--json]
   jamsession tiers [<provider> <model> <effort>] [--allow-lower] [--json]
@@ -1390,6 +1390,9 @@ model through its other harnesses in models.toml (JAMSESSION_MODELS overrides
 it), then the rest of its tier: the groups.toml group holding it at that effort.
 `--allow-lower` permits cheaper tiers and `--lowest-tier <tier>` only down to
 that tier; never costlier ones.
+`--avoid=codex,claude` drops those model families on every harness (claude,
+codex/gpt, gemini, grok, swe, wonder; another name matches a provider), for a
+second opinion from a different family.
 A route takes `allow_lower` or `lowest_tier` the same way. A pool `jamsession
 usage` shows below `--min-usage` percent (default 25) is skipped before it is
 tried, including the one you named. `--min-usage 0` tries every pool. A via
@@ -1731,8 +1734,8 @@ case "$command_name" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --worksheet) worksheet_path "${2:-}"; shift 2 ;;
-        --failover|--allow-lower) failover_args+=("$1"); shift ;;
-        --min-usage|--route|--lowest-tier)
+        --failover|--allow-lower|--avoid=*) failover_args+=("$1"); shift ;;
+        --min-usage|--route|--lowest-tier|--avoid)
           [ $# -ge 2 ] || die "$1 needs a value"
           failover_args+=("$1" "$2"); shift 2 ;;
         *) break ;;

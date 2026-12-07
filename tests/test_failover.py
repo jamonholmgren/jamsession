@@ -498,6 +498,16 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertIn("archetype=group:daily", reply.stdout)
 
+    def test_avoid_drops_whole_model_families_on_every_harness(self):
+        self.write_groups()
+        self.routes.write_text('[route.chat]\ngroup = "premium"\n')
+        reply, _ = self.run_helper({}, "route", "--avoid=codex,claude", "chat")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual([line.split()[:2] for line in reply.stdout.splitlines()], [["antigravity", "neon@latest"]])
+        reply, _ = self.run_helper({}, "route", "--avoid", "gemini,claude,gpt", "chat")
+        self.assertNotEqual(reply.returncode, 0)
+        self.assertIn("leaves no rung", reply.stderr)
+
     def balanced_order(self, route, usage):
         reply, _ = self.run_helper({}, "route", route, usage=usage)
         self.assertEqual(reply.returncode, 0, reply.stderr)

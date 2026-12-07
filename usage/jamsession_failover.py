@@ -1239,12 +1239,44 @@ def read_prompt(prompt: str) -> bytes:
     return sys.stdin.buffer.read() if prompt == "-" else prompt.encode()
 
 
+# --- avoid ----------------------------------------------------------------
+# `--avoid=codex,claude` drops every rung of those model families, whichever harness serves it,
+# so a second opinion comes from a different family. A name that is no family matches a provider.
+
+AVOID_NAMES = {"claude": "claude", "anthropic": "claude", "codex": "gpt", "gpt": "gpt", "openai": "gpt",
+                  "gemini": "gemini", "antigravity": "gemini", "google": "gemini", "grok": "grok", "xai": "grok",
+                  "devin": "swe", "swe": "swe", "muse": "wonder", "wonder": "wonder"}
+AVOID_FAMILIES = [("claude", r"fable|opus|sonnet|haiku|claude"), ("gpt", r"astra|sol\b|sol@|terra|luna|gpt|fusion"),
+                 ("gemini", r"neon|gemini"), ("grok", r"grok"), ("swe", r"swe"), ("wonder", r"wonder")]
+
+
+def avoid_family(candidate: Candidate) -> str:
+    text = f"{candidate.name} {candidate.model}".lower()
+    return next((family for family, pattern in AVOID_FAMILIES if re.search(pattern, text)), "")
+
+
+def avoid(candidates: list[Candidate], names: set[str]) -> list[Candidate]:
+    if not names:
+        return candidates
+    families = {AVOID_NAMES[name] for name in names if name in AVOID_NAMES}
+    kept = [item for item in candidates if avoid_family(item) not in families and item.provider not in names]
+    if not kept:
+        raise Failure(f"--avoid={','.join(sorted(names))} leaves no rung to run")
+    return kept
+
+
 def parse_options(args: list[str]) -> tuple[dict, list[str]]:
-    options = {"allow_lower": False, "lowest_tier": "", "min_usage": None, "worksheet": "", "route": "", "json": False}
+    options = {"allow_lower": False, "lowest_tier": "", "min_usage": None, "worksheet": "", "route": "", "json": False,
+               "avoid": set()}
     rest: list[str] = []
     iterator = iter(args)
     for arg in iterator:
-        if arg == "--allow-lower":
+        if arg == "--avoid" or arg.startswith("--avoid="):
+            value = arg.partition("=")[2] if "=" in arg else next(iterator, None)
+            if not value:
+                raise Failure("--avoid needs a family or provider, for example --avoid=codex,claude")
+            options["avoid"] |= {item.strip().lower() for item in value.split(",") if item.strip()}
+        elif arg == "--allow-lower":
             options["allow_lower"] = True
         elif arg == "--json":
             options["json"] = True
@@ -1284,6 +1316,7 @@ def main(argv: list[str]) -> int:
         if len(rest) != 1:
             raise Failure("route needs <name> [--json]")
         route = expand_route(rest[0], allow_lower=options["allow_lower"], lowest_tier=options["lowest_tier"])
+        route["candidates"] = avoid(route["candidates"], options["avoid"])
         if options["json"]:
             print(json.dumps({**route, "candidates": [candidate_json(c) for c in route["candidates"]]}))
         else:
@@ -1301,7 +1334,8 @@ def main(argv: list[str]) -> int:
             return 0
         if len(rest) != 3:
             raise Failure("tiers takes [<provider> <model> <effort>] [--allow-lower] [--json]")
-        candidates = ladder(table, *rest, allow_lower=options["allow_lower"], lowest_tier=options["lowest_tier"])
+        candidates = avoid(ladder(table, *rest, allow_lower=options["allow_lower"], lowest_tier=options["lowest_tier"]),
+                           options["avoid"])
         if options["json"]:
             print(json.dumps([candidate_json(c) for c in candidates]))
         else:
@@ -1319,7 +1353,7 @@ def main(argv: list[str]) -> int:
                                  lowest_tier=options["lowest_tier"])
             if route["kind"] == "panel":
                 raise Failure(f"route '{options['route']}' is a panel; run its members with `jamsession route`")
-            candidates = owner_first(route["candidates"], session)
+            candidates = owner_first(avoid(route["candidates"], options["avoid"]), session)
             min_usage = route["skip_below_usage"] if options["min_usage"] is None else options["min_usage"]
         else:
             if len(rest) != 6:
@@ -1333,8 +1367,8 @@ def main(argv: list[str]) -> int:
                 accounts.warn_bare(provider, named, session)
             except accounts.AccountError as error:
                 raise Failure(str(error)) from None
-            candidates = ladder(load_models(), provider, model, effort, options["allow_lower"],
-                                options["lowest_tier"], account)
+            candidates = avoid(ladder(load_models(), provider, model, effort, options["allow_lower"],
+                                      options["lowest_tier"], account), options["avoid"])
             min_usage = DEFAULT_MIN_USAGE if options["min_usage"] is None else options["min_usage"]
         if access not in ("read", "edit"):
             raise Failure("access must be read or edit")
