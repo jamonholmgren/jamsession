@@ -2,8 +2,9 @@
 # A route names a group (`group = "daily"`, optional `prefer = { provider, model, effort }` to move one model
 # to the front); `group:<name>` also works wherever an archetype name or a route name is accepted.
 # A plain `claude` rung walks the accounts in accounts.toml order. models.toml says which harnesses serve each model.
-# `balance = N` makes the first N rungs peers: a new run starts on the one whose first pool has the most
-# usage left (cached reads; unread pools after known healthy ones). Prefer, panels and resumes keep this order.
+# `balance = N` makes the first N rungs peers: a new run starts on the one with over 10% left whose window
+# resets soonest, then the most left (cached reads; unread pools after known ones). Prefer, panels and resumes keep
+# this order, and a resume stays on its own pool to its last percent.
 #
 # `tiers` names the groups that are tiers, best first: `jamsession run <tier> <new|session> <read|edit> <prompt>`
 # runs one in place of a provider and model, and `--failover` falls only to later tiers. A model can sit in two
@@ -11,7 +12,7 @@
 tiers = ["premium", "daily", "efficient", "cheap"]
 
 [group.premium]
-balance = 3  # a new run starts on whichever has the most usage left
+balance = 3  # a new run starts on whichever resets soonest with over 10% left
 rungs = [
   { provider = "claude", model = "fable@latest", effort = "medium" },
   { provider = "codex", model = "astra@latest", effort = "high" },
@@ -20,34 +21,20 @@ rungs = [
 ]
 
 [group.daily]
-balance = 3  # a new run starts on whichever has the most usage left
+balance = 3  # a new run starts on whichever resets soonest with over 10% left
 rungs = [
   { provider = "antigravity", model = "neon@latest", effort = "medium" },
   { provider = "claude", model = "opus@latest", effort = "medium" },
   { provider = "codex", model = "sol@latest", effort = "high" },
-]
-
-[group.lead]  # Jamon 2026-12-04: strict order for task leads, doctor, dispatch and reviews; next rung when a pool has under 10% left
-rungs = [
-  { provider = "antigravity", model = "opus@latest", effort = "medium" },  # agy's own Claude and GPT weekly quota; burn it first
-  { provider = "antigravity", model = "neon@latest", effort = "medium" },
-  { provider = "claude:personal", model = "opus@latest", effort = "medium" },
-  { provider = "claude:work", model = "opus@latest", effort = "medium" },
-  { provider = "devin", model = "opus@latest", effort = "medium" },
-  { provider = "codex", model = "sol@latest", effort = "high" },
-  { provider = "grok:heavy", model = "grok-4.7", effort = "high" },
-  { provider = "grok:ir", model = "grok-4.7", effort = "high" },
-  { provider = "grok:cursor", model = "grok-4.7", effort = "high" },
+  { provider = "muse", model = "wonder@latest", effort = "high" },
 ]
 
 [group.efficient]
+balance = 3  # a new run starts on whichever resets soonest with over 10% left
 rungs = [
-  { provider = "devin", model = "swe-2.1@latest", effort = "max", meter = false },
   { provider = "claude", model = "sonnet@latest", effort = "high" },
   { provider = "codex", model = "terra@latest", effort = "high" },
-  # Fallback for implementer seats until claude:personal resets (never Fable or Opus on grok:ir).
-  { provider = "grok:ir", model = "claude-sonnet-5-5", effort = "high", until = "2026-12-02T11:00:00-08:00" },
-  { provider = "grok:ir", model = "gpt-5.6-terra", effort = "high", until = "2026-12-02T11:00:00-08:00" },
+  { provider = "grok", model = "grok@latest", effort = "high" },
 ]
 
 [group.cheap]
@@ -58,8 +45,3 @@ rungs = [
   { provider = "claude", model = "haiku@latest", effort = "max" },
 ]
 
-[group.token-burners]
-rungs = [
-  { provider = "grok", model = "grok@latest", effort = "high" },
-  { provider = "muse", model = "wonder@latest", effort = "high" },
-]

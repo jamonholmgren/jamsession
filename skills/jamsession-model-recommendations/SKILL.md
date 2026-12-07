@@ -23,15 +23,14 @@ weekly window.
 | Tier | Rungs (model effort) |
 | --- | --- |
 | premium | Fable medium · Astra high · Neon xhigh |
-| daily | Neon medium · Opus medium · Sol high |
-| efficient | SWE-2.1 max · Sonnet high · Terra high |
+| daily | Neon medium · Opus medium · Sol high · Wonder high |
+| efficient | Sonnet high · Terra high · Grok high |
 | cheap | SWE-2.1 max · Luna max · Copilot Fusion high · Haiku max |
 
-Premium and daily start new work on whichever rung has the most usage left;
-efficient and cheap start on free SWE-2.1. Two groups are not tiers: `lead`
-(Jamon's strict order for task leads, doctor, dispatch and reviews) and
-`token-burners` (Grok 4.7 high, Muse Wonder high; `jamsession route
-group:token-burners`). Neon is Antigravity's `gemini-4-neon`; Antigravity has
+Premium, daily and efficient start new work on the rung with over 10% left
+whose window resets soonest, then the most left; cheap starts on free SWE-2.1.
+A resume stays on the pool that started it. Every route is a tier; name a
+model only when a human does. Neon is Antigravity's `gemini-4-neon`; Antigravity has
 no `read` mode, so a read run gets the no-writes line. Cursor is not used.
 
 ## Work
@@ -48,7 +47,7 @@ no `read` mode, so a read run gets the no-writes line. Cursor is not used.
 | Building new things, ordinary task work | daily |
 | Light task work or implementation from a plan | efficient |
 | Cheap limited-scope work from a good plan | cheap |
-| Contrarian review | token-burners, a different family from the author |
+| Contrarian review | efficient, a different family from the author |
 | Babysitting external agents | cheap |
 | Routine replies and questions | daily |
 

@@ -476,20 +476,71 @@ def group_candidates(name: str) -> list[Candidate]:
 
 
 # --- balance ---------------------------------------------------------------
-# A group's `balance = N` makes its first N rungs peers: a new run starts on the
-# peer whose pool has the most usage left. Only each peer's first pool moves, so a
+# A group's `balance = N` makes its first N rungs peers. A new run starts on the peer
+# with over BALANCE_USE_FIRST percent left whose window resets soonest (use it before
+# it is lost), then the one with the most left. Only each peer's first pool moves, so a
 # plain `claude` rung still means personal, with work and api left as fallbacks.
 
 BALANCE_MAX_AGE = 4 * 3600  # an older cached row counts as unread
+BALANCE_USE_FIRST = 10.0
+MONTHS = {name: index for index, name in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
 
-def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tuple[int, float]:
-    """(0, -left) known and healthy, (1, 0) unread or stale, (2, 0) refused or below its floor.
+def reset_time(text: str, checked: float) -> float | None:
+    """Epoch seconds of a provider's reset text, or None when it says no time we can read.
+    Handles ISO times, `2026-12-09 23:27 PST`, `Dec 9 at 11am (America/Los_Angeles)`,
+    `December 13, 21:12` and `in 6d 2h`; a zone abbreviation means local time."""
+    import datetime
+    text = str(text or "").strip()
+    relative = re.fullmatch(r"in\s+((?:\d+\s*[dhm]\s*)+)", text, re.I)
+    if relative:
+        units = {"d": 86400, "h": 3600, "m": 60}
+        return checked + sum(int(n) * units[u.lower()] for n, u in re.findall(r"(\d+)\s*([dhm])", relative.group(1), re.I))
+    try:
+        stamp = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        return (stamp if stamp.tzinfo else stamp.astimezone()).timestamp()
+    except ValueError:
+        pass
+    zone = None
+    named = re.search(r"\(([A-Za-z_]+/[A-Za-z_]+)\)", text)
+    if named:
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(named.group(1))
+        except Exception:  # an unknown zone falls back to local time
+            zone = None
+    base = datetime.datetime.fromtimestamp(checked, zone).astimezone(zone) if zone else datetime.datetime.fromtimestamp(checked)
+    found = re.match(r"(\d{4})-(\d\d)-(\d\d)[ T](\d\d?):(\d\d)", text)
+    if found:
+        year, month, day, hour, minute = map(int, found.groups())
+        yearless = False
+    else:
+        found = re.match(r"([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,|\s+at)?\s+(\d{1,2})(?::(\d\d))?\s*(am|pm)?", text, re.I)
+        if not found or found.group(1).lower() not in MONTHS:
+            return None
+        month, day, hour = MONTHS[found.group(1).lower()], int(found.group(2)), int(found.group(3))
+        minute = int(found.group(4) or 0)
+        if found.group(5):
+            hour = hour % 12 + (12 if found.group(5).lower() == "pm" else 0)
+        year, yearless = base.year, True
+    try:
+        when = base.replace(year=year, month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)
+        if yearless and when.timestamp() < checked - 86400:
+            when = when.replace(year=year + 1)
+    except ValueError:
+        return None
+    return when.timestamp()
+
+
+def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tuple:
+    """Over BALANCE_USE_FIRST left: (0, soonest reset, -left), an unreadable reset after a known one;
+    then (1,) unread or stale, (2, -left) known but low, (3,) refused or below its floor.
     Reads the usage cache only; a stale row starts the lock-guarded background refresh."""
     if rung_unavailable(candidate, usage, min_usage):
-        return 2, 0.0
+        return (3,)
     if not candidate.meter:
-        return 1, 0.0
+        return (1,)
     rows = usage.rows(candidate.provider, candidate.account)
     checked = [row.get("checked_at") for row in rows]
     ages = [time.time() - float(item) if isinstance(item, (int, float)) and not isinstance(item, bool)
@@ -498,15 +549,23 @@ def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tupl
     if age is not None and age >= accounts.usage_ttl(candidate.provider):
         accounts.refresh_usage_in_background(candidate.provider)  # lock-guarded; never waits
     if age is None or age >= BALANCE_MAX_AGE:
-        return 1, 0.0
-    left = governing_remaining(quota_windows(candidate.provider, candidate.model,
-                                             [window for row in rows for window in row.get("windows") or []]))
-    return (0, -left) if left is not None else (1, 0.0)
+        return (1,)
+    windows = quota_windows(candidate.provider, candidate.model,
+                            [window for row in rows for window in row.get("windows") or []])
+    left = governing_remaining(windows)
+    if left is None:
+        return (1,)
+    if left <= BALANCE_USE_FIRST:
+        return (2, -left)
+    long_windows = [window for window in windows if isinstance(window, dict) and not is_short_window(window)
+                    and isinstance(window.get("remaining_percent"), (int, float))]
+    resets = [reset_time(window.get("reset_display"), time.time() - age) for window in long_windows]
+    known = [item for item in resets if item is not None and item > time.time() - 3600]
+    return (0, min(known) if known else float("inf"), -left)
 
 
 def balance_order(heads: list[Candidate], min_usage: float) -> list[int]:
-    """Indices of `heads` best first: most usage left (lowest window per pool), then unread, then
-    refused or low. Ties keep group order."""
+    """Indices of `heads` best first (see balance_rank). Ties keep group order."""
     usage = usage_snapshot()
     ranks = [balance_rank(item, usage, min_usage) for item in heads]
     return sorted(range(len(heads)), key=lambda index: ranks[index])
@@ -1144,7 +1203,8 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
         if blocked:
             print(f"failover: skipping {candidate.label()} ({blocked})", file=sys.stderr)
             continue
-        reason = skip_reason(candidate, access, usage, min_usage)
+        # A resume keeps its own pool down to its last percent: a new session elsewhere loses the conversation.
+        reason = skip_reason(candidate, access, usage, 0 if index == 0 and session != "new" else min_usage)
         if reason:
             print(f"failover: skipping {candidate.label()} ({reason})", file=sys.stderr)
             continue

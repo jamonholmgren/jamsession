@@ -95,7 +95,7 @@
 
   <section class="tiers" id="tiers" aria-labelledby="tiers-h">
     <h2 id="tiers-h">Name a tier, not a model.</h2>
-    <p>Tell Jam Session how good the work needs to be. It picks the model and the effort, starts on whichever one has the most usage left, and moves to the next one if a provider says no.</p>
+    <p>Tell Jam Session how good the work needs to be. It picks the model and the effort, starts on whichever one resets soonest with usage to spare, and moves to the next one if a provider says no.</p>
     <div class="install term-block">
       <code id="tier-cmd">jamsession run daily new edit "Fix the flaky login test."</code>
       <button type="button" class="copy" data-copy="tier-cmd" aria-label="Copy tier command">Copy</button>
@@ -106,8 +106,8 @@
       </thead>
       <tbody>
         <tr style="--tc:var(--t-violet)"><th scope="row"><span class="dot" aria-hidden="true"></span>premium</th><td>Architecture, hard diagnosis, performance, design</td><td>Fable medium &middot; Astra high &middot; Neon xhigh</td></tr>
-        <tr style="--tc:var(--t-coral)"><th scope="row"><span class="dot" aria-hidden="true"></span>daily</th><td>Planning, building, ordinary task work</td><td>Neon medium &middot; Opus medium &middot; Sol high</td></tr>
-        <tr style="--tc:var(--t-amber)"><th scope="row"><span class="dot" aria-hidden="true"></span>efficient</th><td>Implementation from a good plan</td><td>SWE-2.1 max &middot; Sonnet high &middot; Terra high</td></tr>
+        <tr style="--tc:var(--t-coral)"><th scope="row"><span class="dot" aria-hidden="true"></span>daily</th><td>Planning, building, ordinary task work</td><td>Neon medium &middot; Opus medium &middot; Sol high &middot; Wonder high</td></tr>
+        <tr style="--tc:var(--t-amber)"><th scope="row"><span class="dot" aria-hidden="true"></span>efficient</th><td>Implementation from a good plan</td><td>Sonnet high &middot; Terra high &middot; Grok high</td></tr>
         <tr style="--tc:var(--t-teal)"><th scope="row"><span class="dot" aria-hidden="true"></span>cheap</th><td>Limited-scope work, babysitting</td><td>SWE-2.1 max &middot; Luna max &middot; Copilot Fusion &middot; Haiku max</td></tr>
       </tbody>
     </table>
@@ -117,8 +117,8 @@
         <p>Each rung names a model <em>and</em> an effort, so the same model can sit in two tiers: Neon at xhigh is premium, Neon at medium is daily.</p>
       </div>
       <div>
-        <h3>Balanced on what&rsquo;s left</h3>
-        <p>New runs start on the rung whose account has the most weekly usage left. Resumed sessions go back to the account that started them.</p>
+        <h3>Use it before it resets</h3>
+        <p>New runs start on the rung with over 10% left whose window resets soonest, so expiring usage isn&rsquo;t wasted; then the one with the most left. A resumed session stays with the account that started it, down to its last percent.</p>
       </div>
       <div>
         <h3>Never costlier</h3>

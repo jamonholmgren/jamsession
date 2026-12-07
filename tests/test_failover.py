@@ -532,6 +532,23 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual(self.balanced_order("lead", [pool("codex", 5), pool("claude", 90)])[0], "codex")
         self.assertEqual(self.balanced_order("pm", [pool("antigravity", 5), pool("claude", 90)])[0], "antigravity")
 
+    def test_a_balanced_group_uses_the_pool_that_resets_soonest_first(self):
+        self.write_groups(balance=3)
+        self.routes.write_text('[route.chat]\ngroup = "daily"\n')
+
+        def pool(agent, left, reset):
+            return {"agent": agent, "status": "ok", "windows": [
+                {"remaining_percent": left, "window_minutes": 10080, "reset_display": reset}]}
+
+        # Over 10% left, the soonest reset wins even with less left; at 10% or under it waits.
+        self.assertEqual(self.balanced_order("chat", [pool("antigravity", 90, "in 6d"), pool("claude", 30, "in 1d"),
+                                                      pool("codex", 50, "in 3d")]), ["claude", "codex", "antigravity"])
+        self.assertEqual(self.balanced_order("chat", [pool("antigravity", 90, "in 6d"), pool("claude", 9, "in 1d"),
+                                                      pool("codex", 50, "in 3d")])[:2], ["codex", "antigravity"])
+        # A reset nobody can read goes after the known ones, then most left.
+        self.assertEqual(self.balanced_order("chat", [pool("antigravity", 90, "not exposed"), pool("claude", 40, "not exposed"),
+                                                      pool("codex", 30, "in 5d")]), ["codex", "antigravity", "claude"])
+
     def test_a_balanced_claude_rung_moves_only_its_first_account(self):
         self.write_groups(balance=2)
         (Path(self.temp.name) / "no-accounts.toml").write_text("[claude.personal]\n[claude.work]\n")
@@ -564,6 +581,11 @@ class FailoverRunTests(unittest.TestCase):
         reply, calls = self.run_helper({}, "run", "--route", "lead", "lead-1", "edit", "more", usage=claude_low)
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(calls[-1][1:3], ["claude", "lead-1"])
+        # Under the usage floor, a resume still stays with its pool rather than lose the conversation.
+        nearly_out = [{"agent": "antigravity", "status": "ok", "windows": [{"remaining_percent": 95}]},
+                      {"agent": "claude", "status": "ok", "windows": [{"remaining_percent": 3}]}]
+        reply, calls = self.run_helper({}, "run", "--route", "lead", "lead-1", "edit", "more", usage=nearly_out)
+        self.assertEqual(calls[-1][1:3], ["claude", "lead-1"], reply.stderr)
         # A session no route run started is not balanced: it resumes on the group's first rung, as before.
         reply, calls = self.run_helper({}, "run", "--route", "lead", "other-1", "edit", "more", usage=neon_low)
         self.assertEqual(reply.returncode, 0, reply.stderr)
