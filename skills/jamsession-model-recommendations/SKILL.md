@@ -5,62 +5,57 @@ description: "Choose agent providers, models and effort using Jamon's recommenda
 
 # Jam Session Model Recommendations
 
-These recommendations are fresh as of November 27, 2026. If that date is more
-than two months old, warn that the recommendations could be stale. Run
-`jamsession status`, then choose the provider, model, effort, and access level
-explicitly from what is available. If a model is unavailable, take the next one
-in its group and report the change.
+These recommendations are fresh as of December 6, 2026. If that date is more
+than two months old, warn that the recommendations could be stale.
 
-Work picks a group; a group is Jamon's ranked fallback list, and the effort
-shown is each rung's default. Always use the latest model in each family;
-configs say `<family>@latest`. Prefer each model's native harness. Jam Session's
-`groups.toml` holds these groups (`jamsession route group:<name>`); premium,
-daily, efficient and cheap are its tiers, best first, so `jamsession run <tier>
-<new|session> <read|edit> <prompt>` picks the model for you. Claude rungs try the accounts in
-`accounts.toml` order (personal, then work, then api); a login account's
-`min_usage` replaces the 25% skip, using the weekly window.
+Pick a tier, not a model: `jamsession run <tier> <new|session> <read|edit>
+<prompt>`. The tier sets model and effort, starts on its rung with the most
+usage left, and fails over inside the tier (`--allow-lower` permits cheaper
+tiers). Name a provider and model only when the work needs one exact model,
+such as a panel seat that must be a different family; take it from the tier's
+rungs. `jamsession tiers` lists them; `groups.toml` holds them, best first.
+Claude rungs try the accounts in `accounts.toml` order (personal, then work,
+then api); a login account's `min_usage` replaces the 25% skip, using the
+weekly window.
 
-## Groups
+## Tiers
 
-| Group | 1 | 2 | 3 | 4 |
-| --- | --- | --- | --- | --- |
-| premium | Fable (latest) medium | Astra (latest) high | Neon xhigh | Wonder Full 1.0 high |
-| daily | Neon medium | Opus (latest) medium | Sol (latest) high | |
+| Tier | Rungs (model effort) |
+| --- | --- |
+| premium | Fable medium · Astra high · Neon xhigh |
+| daily | Neon medium · Opus medium · Sol high |
+| efficient | SWE-2.1 max · Sonnet high · Terra high |
+| cheap | SWE-2.1 max · Luna max · Copilot Fusion high · Haiku max |
 
-Daily's first two are interchangeable: new work starts on whichever has more usage left.
-| efficient | Devin SWE-2.1 max | Sonnet (latest) high | Terra (latest) high | |
-| cheap | Devin SWE-2.1 max | Luna (latest) max | Haiku (latest) max | |
-| token-burners | Grok 4.7 high (native) | Muse Wonder 1.0 high | | |
-
-Neon is Antigravity's `gemini-4-neon` (provider `agy`); Antigravity has no
-`read` mode, so a read-only role on Neon runs with the no-writes line from
-`jamsession-summon-agent`. No CLI serves Wonder Full yet; skip that rung until
-one does. Cursor is not used.
+Premium and daily start new work on whichever rung has the most usage left;
+efficient and cheap start on free SWE-2.1. Two groups are not tiers: `lead`
+(Jamon's strict order for task leads, doctor, dispatch and reviews) and
+`token-burners` (Grok 4.7 high, Muse Wonder high; `jamsession route
+group:token-burners`). Neon is Antigravity's `gemini-4-neon`; Antigravity has
+no `read` mode, so a read run gets the no-writes line. Cursor is not used.
 
 ## Work
 
-| Work | Group | Prefer |
-| --- | --- | --- |
-| Interactive planning sessions | daily | Neon medium |
-| Difficult planning or diagnosis | premium | Council ×2 |
-| Architecture | premium | Council ×2 |
-| Performance optimization | premium | Astra xhigh |
-| 3D design, planning, implementation | premium | Astra xhigh |
-| UI / UX design planning | premium | Fable |
-| Analysis, planning, ordinary diagnosis | daily | Neon |
-| Building new things, ordinary task work | daily | Neon |
-| Light task work or implementation from a plan | efficient | SWE-2.1 max |
-| Cheap limited-scope work from a good plan | cheap | SWE-2.1 xhigh |
-| Contrarian review | token-burners | different model family |
-| Babysitting external agents | cheap | SWE-2.1 high |
-| Routine replies and questions | daily | Neon medium |
+| Work | Tier |
+| --- | --- |
+| Interactive planning sessions | daily |
+| Difficult planning or diagnosis | premium, council ×2 |
+| Architecture | premium, council ×2 |
+| Performance optimization | premium |
+| 3D design, planning, implementation | premium |
+| UI / UX design planning | premium |
+| Analysis, planning, ordinary diagnosis | daily |
+| Building new things, ordinary task work | daily |
+| Light task work or implementation from a plan | efficient |
+| Cheap limited-scope work from a good plan | cheap |
+| Contrarian review | token-burners, a different family from the author |
+| Babysitting external agents | cheap |
+| Routine replies and questions | daily |
 
-"Prefer" moves that model to the front for that work; the rest of the group
-stays as fallback. "Council ×N" means `jamsession-council-panel` with N
-revision rounds.
-
-Cheap work assumes a good supplied plan: SWE-2.1 is free for now, so use it as
-a limited-scope spider with a clear heuristic written by a stronger model.
+"Council ×N" means `jamsession-council-panel` with N revision rounds, its
+seats drawn from the tier. Cheap work assumes a good supplied plan: SWE-2.1 is
+free for now, so use it as a limited-scope spider with a clear heuristic
+written by a stronger model.
 
 ## Peasant Mob
 
@@ -70,8 +65,8 @@ diagnosis workflow; that skill owns its roster.
 ## New autonomous assignments
 
 In-process Claude Code subagents (the Agent tool) never default to Opus: hand
-the work to a jamsession session from the matching group, or use latest Sonnet
-or Haiku when it must stay in-process. Apply these choices at new assignments or
+the work to a `jamsession run <tier>` session, or use latest Sonnet or Haiku
+when it must stay in-process. Apply these choices at new assignments or
 natural handoffs rather than by restarting productive workers; explicit
 restrictions always win.
 

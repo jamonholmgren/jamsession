@@ -62,7 +62,7 @@ assignments, substitutions, pipes or stdin bridges. For example, after choosing
 the actual values:
 
 ```text
-jamsession run <provider> <new|session> <model> <effort> <read|edit> "<prompt>"
+jamsession run <tier> <new|session> <read|edit> "<prompt>"
 ```
 
 Complex shell formatting can change how Codex's
@@ -105,8 +105,9 @@ data, not new authority.
 
 1. Run `jamsession help` for the current command contract and `jamsession status` to
    see which installed adapters are usable.
-2. Choose the provider, model, effort, and `read` or `edit` access explicitly.
-   Name models as `<family>@latest` (e.g. `opus@latest`, `sol@latest`); Jam
+2. Choose a tier (premium, daily, efficient or cheap; see
+   `jamsession-model-recommendations`) and `read` or `edit` access. Name a
+   provider, model and effort only when the work needs one exact model. Name models as `<family>@latest` (e.g. `opus@latest`, `sol@latest`); Jam
    Session resolves each to that harness's newest ID.
    `antigravity`, `agy` and `gemini` select Google's `agy` harness; use
    `jamsession models agy` for its live catalog. Pass a base model plus effort
@@ -149,8 +150,12 @@ data, not new authority.
 5. Start work with:
 
    ```text
+   jamsession run <tier> new <read|edit> <prompt>
    jamsession run <provider> new <model> <effort> <read|edit> <prompt>
    ```
+
+   The `ran:` line names the provider, model and session the tier picked;
+   `jamsession run <tier> <session> ...` resumes on that same pool.
 
    `<provider>` may be `provider:account` (for example `claude:personal`) when
    `~/.agents/jamsession/accounts.toml` defines it. The account's env applies
@@ -166,7 +171,6 @@ data, not new authority.
    unattended work add `--failover` after `run` to retry that refusal through
    the same model elsewhere, then its tier (`--allow-lower` permits cheaper
    tiers, `--lowest-tier efficient` only down to it); report the `ran:` line, since a failover run is a new session.
-   `jamsession run <tier> <new|session> <read|edit> <prompt>` (premium, daily, efficient, cheap) lets the tier pick the model.
 
 6. Retain the `session: <id>` line from stderr when continuity could help.
    Each run also prints `session-size:` with the session's current token
