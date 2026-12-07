@@ -4,7 +4,8 @@
 # A plain `claude` rung walks the accounts in accounts.toml order. models.toml says which harnesses serve each model.
 # `balance = N` makes the first N rungs peers: a new run starts on the one with over 10% left whose window
 # resets soonest, then the most left (cached reads; unread pools after known ones). Prefer, panels and resumes keep
-# this order, and a resume stays on its own pool to its last percent.
+# this order, and a resume stays on its own pool to its last percent. Leading `first = true` rungs stay ahead of
+# the balanced peers (usually with an `until`).
 #
 # `tiers` names the groups that are tiers, best first: `jamsession run <tier> <new|session> <read|edit> <prompt>`
 # runs one in place of a provider and model, and `--failover` falls only to later tiers. A model can sit in two
@@ -23,6 +24,8 @@ rungs = [
 [group.daily]
 balance = 3  # a new run starts on whichever resets soonest with over 10% left
 rungs = [
+  # Jamon 2026-12-07: spend the Cursor team credits (they expire Dec 16) on Opus first.
+  { provider = "grok:ir", model = "claude-opus-5-5", effort = "high", first = true, until = "2026-12-16T00:00:00Z" },
   { provider = "antigravity", model = "neon@latest", effort = "medium" },
   { provider = "claude", model = "opus@latest", effort = "medium" },
   { provider = "codex", model = "sol@latest", effort = "high" },

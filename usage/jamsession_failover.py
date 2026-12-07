@@ -455,8 +455,9 @@ def drop_skipped(candidates: list[Candidate]) -> list[Candidate]:
     return kept
 
 
-def load_group(name: str) -> tuple[list[Candidate], int]:
-    """The rungs of `[group.<name>]` in groups.toml, in rank order, and how many lead as balanced peers."""
+def load_group(name: str) -> tuple[list[Candidate], int, int]:
+    """The rungs of `[group.<name>]` in groups.toml in rank order, how many lead as balanced peers, and how many
+    leading `first = true` rungs stay ahead of those peers."""
     path = groups_path()
     groups = load_toml(path).get("group") or {}
     table = (groups.get(name) or {}) if isinstance(groups, dict) else {}
@@ -468,7 +469,8 @@ def load_group(name: str) -> tuple[list[Candidate], int]:
     if isinstance(peers, bool) or not isinstance(peers, int) or peers < 0:
         raise Failure(f"group '{name}' balance must be a count of leading rungs")
     active = active_entries(rungs, f"group '{name}'")
-    return [rung(item) for item in active], min(peers, len(active))
+    pinned = next((index for index, item in enumerate(active) if item.get("first") is not True), len(active))
+    return [rung(item) for item in active], min(peers, len(active) - pinned), pinned
 
 
 def group_candidates(name: str) -> list[Candidate]:
@@ -571,12 +573,13 @@ def balance_order(heads: list[Candidate], min_usage: float) -> list[int]:
     return sorted(range(len(heads)), key=lambda index: ranks[index])
 
 
-def balance(candidates: list[Candidate], rungs: list[Candidate], peers: int, min_usage: float) -> list[Candidate]:
-    """Move the best of the first `peers` rungs' first pools to the front, in rank order."""
+def balance(candidates: list[Candidate], rungs: list[Candidate], peers: int, min_usage: float,
+            pinned: int = 0) -> list[Candidate]:
+    """Keep the `pinned` leading rungs first, then move the best of the next `peers` rungs' first pools up, in rank order."""
     if peers < 2:
         return candidates
     heads: list[int] = []
-    for item in rungs[:peers]:
+    for item in rungs[pinned:pinned + peers]:
         found = next((index for index, candidate in enumerate(candidates)
                       if index not in heads and (candidate.provider, candidate.model, candidate.effort)
                       == (item.provider, item.model, item.effort) and (not item.account or candidate.account == item.account)),
@@ -586,7 +589,9 @@ def balance(candidates: list[Candidate], rungs: list[Candidate], peers: int, min
     if len(heads) < 2:
         return candidates
     order = balance_order([candidates[index] for index in heads], min_usage)
-    return [candidates[heads[index]] for index in order] + [item for index, item in enumerate(candidates) if index not in heads]
+    first = [index for index in range(min(heads)) if index not in heads]  # pinned rungs (and their accounts) lead
+    return ([candidates[index] for index in first] + [candidates[heads[index]] for index in order]
+            + [item for index, item in enumerate(candidates) if index not in heads and index not in first])
 
 
 # --- sessions a route started ----------------------------------------------
@@ -814,12 +819,12 @@ def expand_route(name: str, balanced: bool = True, allow_lower: bool = False, lo
             raise Failure("group must be a name")
         if "tier" in route:
             group = tier_name(group)
-        rungs, peers = load_group(group)
+        rungs, peers, pinned = load_group(group)
         rungs = tag_archetype(with_effort(rungs, route_effort(route)), f"group:{group}")
         candidates = drop_skipped(expand_accounts(apply_prefer(rungs, route.get("prefer")), requested_first=False))
         # A preference, a panel, a route that opts out, or a resume keeps the group's order.
         if balanced and not route.get("prefer") and "size" not in route and route.get("balance", True) is not False:
-            candidates = balance(candidates, rungs, peers, result["skip_below_usage"])
+            candidates = balance(candidates, rungs, peers, result["skip_below_usage"], pinned)
         if "size" in route:
             size = int(route["size"])
             result.update(kind="panel", size=size,

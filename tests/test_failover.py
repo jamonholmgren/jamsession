@@ -559,6 +559,25 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual(self.balanced_order("chat", [pool("antigravity", 90, "not exposed"), pool("claude", 40, "not exposed"),
                                                       pool("codex", 30, "in 5d")]), ["codex", "antigravity", "claude"])
 
+    def test_a_first_rung_stays_ahead_of_balanced_peers_until_it_expires(self):
+        groups = Path(self.temp.name) / "groups.toml"
+        def write(until):
+            groups.write_text(
+                "[group.daily]\nbalance = 2\nrungs = [\n"
+                f'  {{ provider = "grok", model = "claude-opus-5-5", effort = "high", first = true, until = "{until}" }},\n'
+                '  { provider = "antigravity", model = "neon@latest", effort = "medium" },\n'
+                '  { provider = "codex", model = "sol@latest", effort = "high" },\n'
+                "]\n")
+        os.environ["JAMSESSION_GROUPS"] = str(groups)
+        self.addCleanup(os.environ.__setitem__, "JAMSESSION_GROUPS", str(TIERS_GROUPS))
+        self.routes.write_text('[route.chat]\ngroup = "daily"\n')
+        usage = [{"agent": "antigravity", "status": "ok", "windows": [{"remaining_percent": 30}]},
+                 {"agent": "codex", "status": "ok", "windows": [{"remaining_percent": 90}]}]
+        write("2099-01-01T00:00:00Z")
+        self.assertEqual(self.balanced_order("chat", usage), ["grok", "codex", "antigravity"])
+        write("2000-01-01T00:00:00Z")
+        self.assertEqual(self.balanced_order("chat", usage), ["codex", "antigravity"])
+
     def test_a_balanced_claude_rung_moves_only_its_first_account(self):
         self.write_groups(balance=2)
         (Path(self.temp.name) / "no-accounts.toml").write_text("[claude.personal]\n[claude.work]\n")
