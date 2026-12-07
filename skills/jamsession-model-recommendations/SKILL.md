@@ -47,7 +47,7 @@ no `read` mode, so a read run gets the no-writes line. Cursor is not used.
 | Building new things, ordinary task work | daily |
 | Light task work or implementation from a plan | efficient |
 | Cheap limited-scope work from a good plan | cheap |
-| Contrarian review | efficient, a different family from the author |
+| Contrarian review | efficient with `--avoid=<author's family>` |
 | Babysitting external agents | cheap |
 | Routine replies and questions | daily |
 
