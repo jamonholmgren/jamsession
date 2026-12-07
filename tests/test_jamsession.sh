@@ -352,6 +352,7 @@ EOF
 
 cat >"$FAKE_BIN/claude-slow-usage" <<'EOF'
 #!/usr/bin/env bash
+[ "${1:-}" = -p ] && exit 1  # the screen version only: print mode fails, so usage falls back to the screen
 printf 'Claude Code v9\n'
 IFS= read -r command || exit 1
 [ "$command" = /usage ] || exit 1
@@ -777,6 +778,7 @@ check "Devin reports its extra usage balance" contains "$stdout_file" '"extra_us
 # A fake Claude usage TUI: an optional trust prompt, then one input line for /usage.
 cat >"$FAKE_BIN/claude-usage-tui" <<'EOF'
 #!/usr/bin/env bash
+[ "${1:-}" = -p ] && exit 1  # the screen version only: print mode fails, so usage falls back to the screen
 pwd -P >"$FAKE_LOG.cwd"
 if [ -n "${FAKE_TRUST:-}" ]; then
   printf 'Yes, I trust this folder\nEnter y/n: '
@@ -1024,6 +1026,7 @@ check "Claude usage waits for the delayed Fable window" contains "$stdout_file" 
 # First-run onboarding stops at the theme picker and never shows a usage screen.
 cat >"$FAKE_BIN/claude-onboarding" <<'EOF'
 #!/usr/bin/env bash
+[ "${1:-}" = -p ] && exit 1  # the screen version only: print mode fails, so usage falls back to the screen
 printf 'Welcome to Claude Code v9\n'
 printf 'Choose the text style that looks best with your terminal\n'
 sleep 30

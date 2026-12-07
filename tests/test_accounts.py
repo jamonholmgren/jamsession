@@ -409,6 +409,7 @@ class UsageAccountTests(unittest.TestCase):
             "#!/bin/sh\n"
             'printf \'%s %s%s%s\\n\' "${TEST_ACCOUNT_MARKER:-none}" "${CLAUDE_CODE_OAUTH_TOKEN:+oauth}" '
             '"${ANTHROPIC_API_KEY:+apikey}" "${ANTHROPIC_AUTH_TOKEN:+authtoken}" >>"$USAGE_LOG"\n'
+            'if [ "$1" = -p ]; then printf \'{"is_error":false,"result":"Current week (all models): 40%% used · resets Sep 7 at 7am"}\'; exit 0; fi\n'
             "printf 'Current week (all models)\\n40%% used\\nResets Sep 7 at 7am\\n"
             "Current week (Fable)\\n40%% used\\nResets Sep 7 at 7am\\n'\n"
             "sleep 2\n"

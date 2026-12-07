@@ -374,6 +374,8 @@ def antigravity_usage_text(text: str) -> str | None:
         if len(fields) != 4 or fields[1] not in ANTIGRAVITY_LIMITS:
             continue
         label, limit, percent, reset = fields
+        if percent == "disabled":  # a 5-hour limit is off while its weekly limit is spent
+            continue
         if not label or not re.fullmatch(r"\d+(?:\.\d+)?%", percent):
             return None
         remaining = Decimal(percent[:-1])
@@ -396,7 +398,86 @@ def antigravity_usage_text(text: str) -> str | None:
     return "\n".join(rows) if rows else None
 
 
+AGY_WINDOWS = {"weekly": "Weekly Limit Remaining", "5h": "Five Hour Limit Remaining"}
+
+
+def antigravity_json_text(payload) -> str | None:
+    """`agy usage --json`: each model group's buckets, as the same tab-separated quota lines the text form prints."""
+    try:
+        groups = payload["command"]["data"]["groups"]
+        lines = []
+        for group in groups:
+            for bucket in group["buckets"]:
+                limit = AGY_WINDOWS.get(bucket.get("window"))
+                if not limit:
+                    continue
+                if bucket.get("disabled"):
+                    lines.append(f"{group['name']}\t{limit}\tdisabled\t")
+                    continue
+                fraction = bucket["remaining_fraction"]
+                if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not 0 <= fraction <= 1:
+                    return None
+                lines.append(f"{group['name']}\t{limit}\t{round(fraction * 100, 1):g}%\t{bucket.get('reset_time') or '1970-01-01T00:00:00Z'}")
+    except (KeyError, TypeError):
+        return None
+    return antigravity_usage_text("\n".join(lines))
+
+
+def antigravity_json_usage(binary: str, timeout: int) -> str | None:
+    with tempfile.TemporaryDirectory(prefix="jamsession-agy-usage-") as directory:
+        try:
+            result = subprocess.run([binary, "usage", "--json"], capture_output=True, text=True, timeout=timeout, cwd=directory,
+                                    stdin=subprocess.DEVNULL, env={**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "true"})
+        except subprocess.TimeoutExpired:
+            return None
+    if result.returncode:
+        return None
+    try:
+        return antigravity_json_text(json.loads(result.stdout))
+    except ValueError:
+        return None
+
+
+CLAUDE_LINE = re.compile(r"^(Current session|Current week \([^)]*\)):\s*(\d+(?:\.\d+)?)% used(?:\s*·\s*resets\s+(.+))?$")
+
+
+def claude_print_text(payload) -> str | None:
+    """`claude -p --output-format json /usage`: its report, as the window lines the screen reader would show."""
+    if not isinstance(payload, dict) or payload.get("is_error") or not isinstance(payload.get("result"), str):
+        return None
+    rows = []
+    for line in payload["result"].splitlines():
+        found = CLAUDE_LINE.match(line.strip())
+        if found:
+            rows.extend((found.group(1), f"{found.group(2)}% used", f"Resets: {found.group(3) or 'not exposed'}"))
+    return "\n".join(rows) if rows else None
+
+
+def claude_usage(binary: str, timeout: int) -> int:
+    """No model prompt: /usage is a local slash command (0 turns, $0). Runs from an empty folder."""
+    with tempfile.TemporaryDirectory(prefix="jamsession-claude-usage-") as directory:
+        try:
+            result = subprocess.run([binary, "-p", "--output-format", "json", "/usage"], capture_output=True, text=True,
+                                    timeout=timeout, cwd=directory, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return 1
+    try:
+        text = claude_print_text(json.loads(result.stdout)) if result.returncode == 0 else None
+    except ValueError:
+        text = None
+    if not text:
+        return 1
+    print(text)
+    return 0
+
+
 def antigravity_usage(binary: str, timeout: int) -> int:
+    started = time.monotonic()
+    text = antigravity_json_usage(binary, timeout)
+    if text:
+        print(text)
+        return 0
+    timeout = max(1, math.ceil(timeout - (time.monotonic() - started)))
     # /usage is a native slash command, not a model prompt. Use an empty cwd
     # and no resume flag so existing sessions and repository content stay out.
     with tempfile.TemporaryDirectory(prefix="jamsession-agy-usage-") as directory:
@@ -677,7 +758,7 @@ def grok_usage(binary: str, timeout: int) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) != 4 or sys.argv[1] not in {"grok", "copilot", "claude-models", "devin", "muse", "antigravity"}:
+    if len(sys.argv) != 4 or sys.argv[1] not in {"grok", "copilot", "claude", "claude-models", "devin", "muse", "antigravity"}:
         return 2
     provider, binary = sys.argv[1:3]
     try:
@@ -704,6 +785,11 @@ def main() -> int:
         timeout -= time.monotonic() - started
         if timeout <= 0:
             return 3
+    if provider == "claude":
+        try:
+            return claude_usage(binary, timeout)
+        except OSError:
+            return 1
     if provider == "antigravity":
         try:
             return antigravity_usage(binary, timeout)
