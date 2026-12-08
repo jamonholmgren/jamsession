@@ -1243,11 +1243,14 @@ def prepare(kind: str, provider: str, session: str, named: str) -> tuple[str, bo
 
 
 def overlays(provider: str, session: str = "") -> list[dict[str, str]]:
-    """Static env for every account, recorded account first. At least one entry.
+    """Static env for a named account, or every account with the recorded one first.
 
     Keychain secrets are not included. History lookup must not resolve them.
     """
-    found = load().get(canonical(provider), [])
+    provider, named = split_spec(provider)
+    if named:
+        return [dict(_account(provider, named).env)]
+    found = load().get(provider, [])
     if not found:
         return [{}]
     recorded = lookup(provider, session)

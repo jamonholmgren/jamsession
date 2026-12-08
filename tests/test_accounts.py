@@ -509,6 +509,7 @@ class RecallAccountTests(unittest.TestCase):
             "\n"
             "[claude.personal]\n"
             f'env = {{ CLAUDE_CONFIG_DIR = "{personal}" }}\n'
+            "\n[claude.default]\nenv = {}\n"
         )
         config = root / "config"
         config.write_text("")
@@ -524,8 +525,8 @@ class RecallAccountTests(unittest.TestCase):
             "JAMSESSION_CWD": str(root),
         })
 
-        def recall(session, phrase):
-            return subprocess.run([str(ROOT / "jamsession"), "recall", "claude", session, phrase],
+        def recall(session, phrase, provider="claude"):
+            return subprocess.run([str(ROOT / "jamsession"), "recall", provider, session, phrase],
                                   env=env, capture_output=True, text=True, timeout=30)
 
         work_reply = recall("work-session", "work-account-history")
@@ -536,6 +537,23 @@ class RecallAccountTests(unittest.TestCase):
         self.assertIn("personal-account-history", personal_reply.stdout)
         missing = recall("personal-session", "work-account-history")
         self.assertEqual(missing.returncode, 1, missing.stderr)
+        for directory, text in ((work, "selected-history"), (personal, "other-history")):
+            (directory / "projects/repo/shared-session.jsonl").write_text(claude_record(text))
+        selected = recall("shared-session", "history", "claude:work")
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        self.assertIn("selected-history", selected.stdout)
+        self.assertNotIn("other-history", selected.stdout)
+        wrong_account = recall("personal-session", "history", "claude:work")
+        self.assertNotEqual(wrong_account.returncode, 0)
+        self.assertNotIn("personal-account-history", wrong_account.stdout)
+        unknown = recall("shared-session", "history", "claude:missing")
+        self.assertEqual(unknown.returncode, 2)
+        self.assertIn("no account", unknown.stderr)
+        self.assertNotIn("Traceback", unknown.stderr)
+        env["CLAUDE_CONFIG_DIR"] = str(personal)
+        inherited = recall("personal-session", "history", "claude:default")
+        self.assertNotEqual(inherited.returncode, 0)
+        self.assertNotIn("personal-account-history", inherited.stdout)
 
 
 class ShippedAccountFilesTests(unittest.TestCase):

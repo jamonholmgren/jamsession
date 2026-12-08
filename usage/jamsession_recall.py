@@ -175,11 +175,12 @@ def devin_entries(path, session):
 
 
 def locate(provider, session):
-    """Find a transcript, searching every account's history directory."""
+    """Find a transcript in the named account, or search all account histories."""
     cli = os.environ.get("JAMSESSION_CLI") or str(Path(__file__).resolve().parent / "jamsession")
     errors = []
     seen = set()
     try:
+        base, _ = accounts.split_spec(provider)
         found = accounts.overlays(provider, session)
     except accounts.AccountError as error:
         die(str(error))
@@ -189,8 +190,12 @@ def locate(provider, session):
             continue
         seen.add(key)
         env = os.environ.copy()
+        if ":" in provider:
+            history_home = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}.get(base)
+            if history_home:
+                env.pop(history_home, None)
         env.update(overlay)
-        reply = subprocess.run([cli, "which", provider, session], capture_output=True, text=True, env=env)
+        reply = subprocess.run([cli, "which", base, session], capture_output=True, text=True, env=env)
         if reply.returncode != 0:
             errors.append((reply.stderr or reply.stdout).strip())
             continue
@@ -209,10 +214,11 @@ def entries(provider, session):
     path, kind = locate(provider, session)
     if not path or not Path(path).is_file():
         die(f"no transcript file for {provider} session {session}")
-    if provider == "devin":
+    base, _ = accounts.split_spec(provider)
+    if base == "devin":
         source = devin_entries(path, session)
     elif kind.startswith("JSONL"):
-        source = jsonl_entries(path, provider)
+        source = jsonl_entries(path, base)
     else:
         die(f"{provider} stores transcripts as {kind or 'an unknown format'}; recall reads JSONL and Devin only. "
             f"See `jamsession which {provider} {session}`.", 3)
