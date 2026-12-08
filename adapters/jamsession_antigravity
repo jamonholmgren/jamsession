@@ -207,6 +207,7 @@ import json, sys
 
 src, resp_path, err_path, meta_path = sys.argv[1:5]
 record = None
+terminal = False
 with open(src, "r", encoding="utf-8", errors="replace") as f:
     for line in f:
         stripped = line.strip()
@@ -220,7 +221,8 @@ with open(src, "r", encoding="utf-8", errors="replace") as f:
             continue
         if obj.get("event") == "result" and isinstance(obj.get("result"), dict):
             record = obj["result"]
-        elif "status" in obj or "response" in obj or "error" in obj:
+            terminal = True
+        elif not terminal and ("status" in obj or "response" in obj or "error" in obj):
             record = obj
 if record is None:
     try:
@@ -241,6 +243,8 @@ if isinstance(resp, str):
     with open(resp_path, "w", encoding="utf-8") as rf:
         rf.write(resp)
 err = record.get("error")
+if isinstance(err, dict):
+    err = json.dumps(err)
 if isinstance(err, str) and err:
     with open(err_path, "w", encoding="utf-8") as ef:
         ef.write(err)
@@ -337,7 +341,7 @@ run_agent() {
     fi
   fi
 
-  status="$(jamsession_refusal_status "$status" "$provider_output" "$provider_error")"
+  status="$(jamsession_refusal_status "$status" "$resp_file" "$err_file" "$provider_error")"
   if [ -n "$total_tokens" ]; then
     jamsession_session_size "$total_tokens"
   else

@@ -127,6 +127,23 @@ class AdapterRefusalTests(unittest.TestCase):
                 self.assertEqual(reply.returncode, REFUSAL, reply.stderr)
                 self.assertRegex(reply.stderr, r"(?m)^refusal: (limit|auth): ")
 
+    def test_file_only_success_preserves_status_but_not_hidden_refusals(self):
+        for provider, output in (("grok", " \n"), ("antigravity", json.dumps({"status": "SUCCESS", "conversation_id": "c1", "response": " \n"}))):
+            with self.subTest(provider=provider):
+                reply = self.run_adapter(provider, 0, FAKE_STDOUT=output)
+                self.assertEqual(reply.returncode, 0, reply.stderr)
+                self.assertIn("session:", reply.stderr)
+                refused = self.run_adapter(provider, 0, FAKE_STDOUT=output,
+                                           FAKE_STDERR="error: 429 Too Many Requests: rate limit exceeded\n")
+                self.assertEqual(refused.returncode, REFUSAL, refused.stderr)
+
+    def test_antigravity_terminal_result_survives_trailing_status(self):
+        output = json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "c1", "response": "answer"}})
+        output += "\n" + json.dumps({"status": "idle"})
+        reply = self.run_adapter("antigravity", 0, FAKE_STDOUT=output)
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(reply.stdout, "answer")
+
     def test_each_adapter_keeps_an_ordinary_failure(self):
         for provider in PROVIDERS:
             with self.subTest(provider=provider):
@@ -334,6 +351,14 @@ class FailoverRunTests(unittest.TestCase):
                                env=env, capture_output=True, text=True, timeout=30)
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
         return reply, calls
+
+    def test_empty_success_preserves_session_and_never_replays_work(self):
+        reply, calls = self.run_helper({"claude": [0, " \n", "session: empty-turn\n"], "devin": [0, "answer"]},
+                                       "run", "claude", "new", "claude-opus-5-5", "medium", "edit", "do it")
+        self.assertEqual(reply.returncode, 1, reply.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("session: empty-turn", reply.stderr)
+        self.assertIn("completion unknown", reply.stderr)
 
     def test_a_refusal_moves_to_the_same_model_on_devin_and_reports_what_ran(self):
         reply, calls = self.run_helper({"claude": [REFUSAL, "Claude AI usage limit reached"], "devin": [0, "answer"]},

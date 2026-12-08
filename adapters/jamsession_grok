@@ -130,13 +130,14 @@ $JAMSESSION_PROMPT"
   "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$JAMSESSION_TEMP_DIR/out" 2>"$JAMSESSION_TEMP_DIR/err" || status=$?
   cat "$JAMSESSION_TEMP_DIR/out"
   cat "$JAMSESSION_TEMP_DIR/err" >&2
-  if [ "$status" -ne 0 ] && grep -Eiq -- "$GROK_NO_CREDIT" "$JAMSESSION_TEMP_DIR/err"; then
+  status="$(jamsession_refusal_status "$status" "$JAMSESSION_TEMP_DIR/out" "$JAMSESSION_TEMP_DIR/err")"
+  if [ "$status" -ne 0 ] && { grep -Eiq -- "$GROK_NO_CREDIT" "$JAMSESSION_TEMP_DIR/err" ||
+      tail -n 5 "$JAMSESSION_TEMP_DIR/out" | grep -Eiq -- "$GROK_NO_CREDIT"; }; then
     mkdir -p "$(dirname "$GROK_NO_CREDIT_MARK")" && date +%s >"$GROK_NO_CREDIT_MARK"
     printf 'refusal: limit: Grok usage balance exhausted\n' >&2
     status="$JAMSESSION_REFUSAL_STATUS"
-  else
-    [ "$status" -ne 0 ] || rm -f "$GROK_NO_CREDIT_MARK"
-    status="$(jamsession_refusal_status "$status" "$JAMSESSION_TEMP_DIR/out" "$JAMSESSION_TEMP_DIR/err")"
+  elif [ "$status" -eq 0 ] && grep -q '[^[:space:]]' "$JAMSESSION_TEMP_DIR/out"; then
+    rm -f "$GROK_NO_CREDIT_MARK"
   fi
   session_size "$session_id"
   exit "$status"

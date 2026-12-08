@@ -1228,6 +1228,9 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
         if status == REFUSAL:
             print(f"failover: {candidate.label()} refused", file=sys.stderr)
             continue
+        if status == 0 and not reply.strip():
+            print("completion unknown: provider returned no answer; not retrying automatically", file=sys.stderr)
+            status = 1
         sys.stdout.buffer.write(reply)
         sys.stdout.buffer.flush()
         moved = candidate is not requested
