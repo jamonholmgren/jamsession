@@ -59,6 +59,15 @@ class AntigravityQuotaTests(unittest.TestCase):
                                  'Current week (Fable)\n3% used\nResets: Dec 14 at 6am (America/Los_Angeles)')
         self.assertIsNone(reader.claude_print_text({"is_error": True, "result": "Current session: 3% used"}))
 
+    def test_claude_usage_reads_print_mode_json_without_a_screen(self):
+        payload = '{"is_error": false, "result": "Current week (all models): 9% used \u00b7 resets Dec 14 at 6am"}'
+        out = io.StringIO()
+        with patch.object(reader.subprocess, 'run', return_value=Mock(returncode=0, stdout=payload)) as run, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(reader.claude_usage('claude', 5), 0)
+        self.assertEqual(run.call_args.args[0], ['claude', '-p', '--output-format', 'json', '/usage'])
+        self.assertIn('9% used', out.getvalue())
+
     def test_invalid_reset_is_not_reported(self):
         self.assertIsNone(reader.antigravity_usage_text('Gemini Models\tWeekly Limit Remaining\t88%\tnot-a-date'))
 

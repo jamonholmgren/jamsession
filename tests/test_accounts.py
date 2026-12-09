@@ -1096,6 +1096,27 @@ def session_and_week(session_left, week_left):
     )
 
 
+class UsageCacheLockTests(unittest.TestCase):
+    def test_a_report_waits_for_the_cache_lock_and_keeps_the_other_writers_rows(self):
+        import fcntl
+        import threading
+        temp = tempfile.TemporaryDirectory(prefix="jamsession-usage-lock-")
+        self.addCleanup(temp.cleanup)
+        cache = Path(temp.name) / "usage.json"
+        with unittest.mock.patch.dict(os.environ, {"JAMSESSION_USAGE_CACHE": str(cache)}):
+            sys.path.insert(0, str(ROOT / "usage"))
+            import jamsession_accounts
+            with open(cache.with_name(cache.name + ".lock"), "a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                writer = threading.Thread(target=jamsession_accounts.store_usage_report, args=(usage_report(),))
+                writer.start()
+                writer.join(0.5)
+                self.assertTrue(writer.is_alive(), "the report wrote while another writer held the lock")
+                cache.write_text(json.dumps({"schema_version": 1, "providers": [{"agent": "grok", "status": "ok"}]}))
+            writer.join(5)
+        self.assertEqual({row["agent"] for row in json.loads(cache.read_text())["providers"]}, {"claude", "grok"})
+
+
 class UsageThresholdTests(AccountHarness):
     def setUp(self):
         super().setUp()
