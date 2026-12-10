@@ -41,6 +41,10 @@ class AntigravityQuotaTests(unittest.TestCase):
         self.assertEqual(reader.muse_cli_usage_text(text), "Subscription window\n3% used\nResets: in 4h 58m\nSubscription weekly\n97% used\nResets: in 3d 22h")
         self.assertIsNone(reader.muse_cli_usage_text("Not signed in\n"))
 
+    def test_copilot_plan_keeps_its_reset(self):
+        screen = Mock(text=Mock(return_value="Plan       ■■■■ 3% used • resets in 21 days\n           57 / 1,500 AIC"))
+        self.assertEqual(reader.visible_usage("copilot", screen), "Plan\n3% used · Resets: in 21d")
+
     def test_session_tokens_are_not_quota(self):
         self.assertIsNone(reader.antigravity_usage_text('Total tokens: 12345'))
 

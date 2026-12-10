@@ -222,9 +222,14 @@ def visible_usage(provider: str, screen: Screen) -> str | None:
         return devin_usage_text(text)
     if provider == "grok":
         return grok_screen_usage_text(text)
-    plan = re.search(r"\bPlan\s+(\d+(?:\.\d+)?)%\s+used\b", text)
+    plan = re.search(r"\bPlan\b[^\n%]*?(\d+(?:\.\d+)?)%\s+used\b(?:\s*[•·]\s*resets in ([^\n│]+))?", text)
     if plan:
-        return "\n".join(("Plan", f"{plan.group(1)}% used"))
+        used = f"{plan.group(1)}% used"
+        if plan.group(2):
+            # "21 days" becomes the compact "21d" the other providers use, on the
+            # used line, since the window parser does not wait for a Copilot reset line.
+            used += " · Resets: in " + re.sub(r"(\d+)\s*(d|h|m)[a-z]*", r"\1\2", plan.group(2).strip())
+        return "\n".join(("Plan", used))
     return None
 
 
