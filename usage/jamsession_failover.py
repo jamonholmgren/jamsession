@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tier-based failover, routes and the tiers table for jamsession.
+"""Tier-based failover, tier runs, routes and the model catalog for jamsession.
 
 Only a provider refusal (adapter exit 75: a spend, usage or rate limit, a quota,
 or an auth failure) moves a run to the next candidate. Candidates are the same
@@ -205,39 +205,32 @@ def load_toml(path: Path) -> dict:
         raise Failure(f"{path}: {error}") from None
 
 
-def tiers_path() -> Path:
-    if os.environ.get("JAMSESSION_TIERS"):
-        return Path(os.environ["JAMSESSION_TIERS"])
+def models_path() -> Path:
+    for name in ("JAMSESSION_MODELS", "JAMSESSION_TIERS"):  # an old tiers file still works as a catalog
+        if os.environ.get(name):
+            return Path(os.environ[name])
     here = Path(__file__).resolve().parent
-    for candidate in (Path(os.environ.get("JAMSESSION_HOME", "")) / "tiers.toml", here.parent / "tiers.toml"):
+    for candidate in (Path(os.environ.get("JAMSESSION_HOME", "")) / "models.toml", here.parent / "models.toml"):
         if candidate.is_file():
             return candidate
-    raise Failure("tiers table not found; reinstall Jam Session or set JAMSESSION_TIERS")
+    raise Failure("models.toml not found; reinstall Jam Session or set JAMSESSION_MODELS")
 
 
-def load_tiers(path: Path | None = None) -> dict:
-    path = path or tiers_path()
+def load_models(path: Path | None = None) -> dict:
+    """The model catalog: `[model.<name>] via = [...]`, the harnesses that serve each model."""
+    path = path or models_path()
     table = load_toml(path)
-    tiers = table.get("tiers")
-    models = table.get("model", {})
-    if not isinstance(tiers, list) or not tiers:
-        raise Failure(f"{path}: needs a tiers list")
-    seen: set[str] = set()
-    for tier in tiers:
-        for name in tier.get("models", []):
-            if name in seen:
-                raise Failure(f"{path}: model '{name}' is in more than one tier")
-            vias = models.get(name, {}).get("via")
-            if not vias:
-                raise Failure(f"{path}: model '{name}' has no [model.{name}] via list")
-            for via in vias:
-                account = via.get("account", "")
-                if account and (not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", account)):
-                    raise Failure(f"{path}: model '{name}' has an invalid via account '{account}'")
-            seen.add(name)
-    extra = set(models) - seen
-    if extra:
-        raise Failure(f"{path}: models not in any tier: {', '.join(sorted(extra))}")
+    models = table.get("model")
+    if not isinstance(models, dict) or not models:
+        raise Failure(f"{path}: needs [model.<name>] entries")
+    for name, entry in models.items():
+        vias = entry.get("via") if isinstance(entry, dict) else None
+        if not vias:
+            raise Failure(f"{path}: model '{name}' has no via list")
+        for via in vias:
+            account = via.get("account", "")
+            if account and (not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", account)):
+                raise Failure(f"{path}: model '{name}' has an invalid via account '{account}'")
     return table
 
 
@@ -257,10 +250,6 @@ def normalize(model: str) -> tuple[str, str]:
     return text, effort
 
 
-def tier_of(table: dict) -> dict[str, tuple[int, str]]:
-    return {name: (index, tier["name"]) for index, tier in enumerate(table["tiers"]) for name in tier["models"]}
-
-
 def find_model(table: dict, provider: str, model: str) -> str:
     family = family_name(model) or family_of_id(model)
     if family in table["model"]:
@@ -274,27 +263,67 @@ def find_model(table: dict, provider: str, model: str) -> str:
 
 
 def via_candidates(table: dict, name: str, effort: str) -> list[Candidate]:
-    _, tier = tier_of(table)[name]
     return [Candidate(via["harness"], via["id"], via.get("efforts", {}).get(effort, effort),
-                      via.get("meter", True), name, tier, str(via.get("account") or ""))
+                      via.get("meter", True), name, "", str(via.get("account") or ""))
             for via in table["model"][name]["via"]]
 
 
-def tier_models(table: dict, start: str, allow_lower: bool, lowest_tier: str = "") -> list[str]:
-    """`start`, the rest of its tier in order, then later tiers when allowed, down to
-    `lowest_tier` (which alone also allows them). Never earlier tiers."""
-    index, _ = tier_of(table)[start]
-    names = [start] + [name for name in table["tiers"][index]["models"] if name != start]
-    if lowest_tier and lowest_tier not in [tier["name"] for tier in table["tiers"]]:
-        raise Failure(f"unknown lowest tier '{lowest_tier}'")
-    if allow_lower or lowest_tier:
-        for tier in table["tiers"][index + 1:]:
-            if lowest_tier and [t["name"] for t in table["tiers"]].index(lowest_tier) <= index:
-                break
-            names.extend(tier["models"])
-            if tier["name"] == lowest_tier:
-                break
+# --- tiers -------------------------------------------------------------------
+# A tier is a group that groups.toml lists in `tiers`, best first. Its rungs carry their own effort,
+# so one model can sit in two tiers at different efforts. Failover never moves to an earlier tier.
+
+def tier_names() -> list[str]:
+    path = groups_path()
+    names = load_toml(path).get("tiers")
+    if not isinstance(names, list) or not names or not all(isinstance(item, str) and item for item in names):
+        raise Failure(f"{path}: needs a tiers list of group names, best first")
     return names
+
+
+def tier_name(name: str) -> str:
+    """A tier's name; the old letters still work (A is the first tier)."""
+    names = tier_names()
+    if name in names:
+        return name
+    if re.fullmatch(r"[A-Z]", name) and ord(name) - ord("A") < len(names):
+        return names[ord(name) - ord("A")]
+    raise Failure(f"unknown tier '{name}'; tiers: {', '.join(names)}")
+
+
+def tier_rungs(table: dict, tier: str) -> list[Candidate]:
+    """A tier's rungs, tagged with the tier and their catalog model name."""
+    return [replace(item, tier=tier, name=find_model(table, item.provider, item.model)) for item in load_group(tier)[0]]
+
+
+def lower_tiers(tier: str, allow_lower: bool, lowest_tier: str = "") -> list[str]:
+    """The tiers after `tier`, when allowed, down to `lowest_tier` (which alone also allows them)."""
+    names = tier_names()
+    lowest = tier_name(lowest_tier) if lowest_tier else ""
+    if not (allow_lower or lowest):
+        return []
+    index = names.index(tier)
+    if lowest and names.index(lowest) <= index:
+        return []
+    return names[index + 1:names.index(lowest) + 1] if lowest else names[index + 1:]
+
+
+def home_tier(table: dict, name: str, effort: str) -> str:
+    """The tier holding this model at this effort; else the cheapest tier holding it at all, so a
+    failover never lands somewhere costlier. "" when no tier holds it."""
+    holding = [(tier, item.effort) for tier in tier_names() for item in tier_rungs(table, tier) if item.name == name]
+    exact = [tier for tier, rung_effort in holding if rung_effort == effort]
+    return exact[0] if exact else (holding[-1][0] if holding else "")
+
+
+def dedupe(candidates: list[Candidate]) -> list[Candidate]:
+    seen: set[tuple] = set()
+    kept: list[Candidate] = []
+    for item in candidates:
+        key = (item.provider, item.account, item.model, item.effort)
+        if key not in seen:
+            seen.add(key)
+            kept.append(item)
+    return kept
 
 
 def expand_accounts(candidates: list[Candidate], *, requested_first: bool) -> list[Candidate]:
@@ -331,7 +360,8 @@ def expand_accounts(candidates: list[Candidate], *, requested_first: bool) -> li
 
 def ladder(table: dict, provider: str, model: str, effort: str, allow_lower: bool = False,
            lowest_tier: str = "", account: str = "") -> list[Candidate]:
-    """The requested run first, then same model elsewhere, then the same tier.
+    """The requested run first, then the same model elsewhere, then the rest of its tier, then lower tiers
+    when allowed.
 
     Two vias are the same pool when their harness and account match. An empty
     account is the provider's default account, so a plain `claude` request is
@@ -346,30 +376,22 @@ def ladder(table: dict, provider: str, model: str, effort: str, allow_lower: boo
     _, folded = normalize(model)
     if effort == "default" and folded:
         effort = folded
-    first.name, first.tier = name, tier_of(table)[name][1]
+    try:
+        tier = home_tier(table, name, effort)
+    except Failure:
+        tier = ""  # no readable tiers: the same model elsewhere still fails over
+    first.name, first.tier = name, tier
     for via in table["model"][name]["via"]:
         if via["harness"] == provider and accounts.pools_match(account, str(via.get("account") or ""), provider):
             first.meter = via.get("meter", True)
             break
-    rest = [candidate for other in tier_models(table, name, allow_lower, lowest_tier)
-            for candidate in via_candidates(table, other, effort)
-            if not (other == name and candidate.provider == provider
-                    and accounts.pools_match(account, candidate.account, provider))]
-    return expand_accounts([first] + rest, requested_first=True)
-
-
-def tier_ladder(table: dict, tier: str, effort: str, prefer: str = "", allow_lower: bool = False,
-                lowest_tier: str = "") -> list[Candidate]:
-    names = next((t["models"] for t in table["tiers"] if t["name"] == tier), None)
-    if names is None:
-        raise Failure(f"unknown tier '{tier}'")
-    start = prefer or names[0]
-    if start not in names:
-        raise Failure(f"model '{start}' is not in tier {tier}")
-    return expand_accounts(
-        [candidate for name in tier_models(table, start, allow_lower, lowest_tier)
-         for candidate in via_candidates(table, name, effort)],
-        requested_first=False)
+    rest = [replace(candidate, tier=tier) for candidate in via_candidates(table, name, effort)
+            if not (candidate.provider == provider and accounts.pools_match(account, candidate.account, provider))]
+    if tier:
+        rest += [item for item in tier_rungs(table, tier) if item.name != name]
+        for lower in lower_tiers(tier, allow_lower, lowest_tier):
+            rest += tier_rungs(table, lower)
+    return expand_accounts(dedupe([first] + rest), requested_first=True)
 
 
 # --- routes ----------------------------------------------------------------
@@ -433,8 +455,9 @@ def drop_skipped(candidates: list[Candidate]) -> list[Candidate]:
     return kept
 
 
-def load_group(name: str) -> tuple[list[Candidate], int]:
-    """The rungs of `[group.<name>]` in groups.toml, in rank order, and how many lead as balanced peers."""
+def load_group(name: str) -> tuple[list[Candidate], int, int]:
+    """The rungs of `[group.<name>]` in groups.toml in rank order, how many lead as balanced peers, and how many
+    leading `first = true` rungs stay ahead of those peers."""
     path = groups_path()
     groups = load_toml(path).get("group") or {}
     table = (groups.get(name) or {}) if isinstance(groups, dict) else {}
@@ -446,7 +469,8 @@ def load_group(name: str) -> tuple[list[Candidate], int]:
     if isinstance(peers, bool) or not isinstance(peers, int) or peers < 0:
         raise Failure(f"group '{name}' balance must be a count of leading rungs")
     active = active_entries(rungs, f"group '{name}'")
-    return [rung(item) for item in active], min(peers, len(active))
+    pinned = next((index for index, item in enumerate(active) if item.get("first") is not True), len(active))
+    return [rung(item) for item in active], min(peers, len(active) - pinned), pinned
 
 
 def group_candidates(name: str) -> list[Candidate]:
@@ -454,20 +478,71 @@ def group_candidates(name: str) -> list[Candidate]:
 
 
 # --- balance ---------------------------------------------------------------
-# A group's `balance = N` makes its first N rungs peers: a new run starts on the
-# peer whose pool has the most usage left. Only each peer's first pool moves, so a
+# A group's `balance = N` makes its first N rungs peers. A new run starts on the peer
+# with over BALANCE_USE_FIRST percent left whose window resets soonest (use it before
+# it is lost), then the one with the most left. Only each peer's first pool moves, so a
 # plain `claude` rung still means personal, with work and api left as fallbacks.
 
 BALANCE_MAX_AGE = 4 * 3600  # an older cached row counts as unread
+BALANCE_USE_FIRST = 10.0
+MONTHS = {name: index for index, name in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
 
-def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tuple[int, float]:
-    """(0, -left) known and healthy, (1, 0) unread or stale, (2, 0) refused or below its floor.
+def reset_time(text: str, checked: float) -> float | None:
+    """Epoch seconds of a provider's reset text, or None when it says no time we can read.
+    Handles ISO times, `2026-12-09 23:27 PST`, `Dec 9 at 11am (America/Los_Angeles)`,
+    `December 13, 21:12` and `in 6d 2h`; a zone abbreviation means local time."""
+    import datetime
+    text = str(text or "").strip()
+    relative = re.fullmatch(r"in\s+((?:\d+\s*[dhm]\s*)+)", text, re.I)
+    if relative:
+        units = {"d": 86400, "h": 3600, "m": 60}
+        return checked + sum(int(n) * units[u.lower()] for n, u in re.findall(r"(\d+)\s*([dhm])", relative.group(1), re.I))
+    try:
+        stamp = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        return (stamp if stamp.tzinfo else stamp.astimezone()).timestamp()
+    except ValueError:
+        pass
+    zone = None
+    named = re.search(r"\(([A-Za-z_]+/[A-Za-z_]+)\)", text)
+    if named:
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(named.group(1))
+        except Exception:  # an unknown zone falls back to local time
+            zone = None
+    base = datetime.datetime.fromtimestamp(checked, zone).astimezone(zone) if zone else datetime.datetime.fromtimestamp(checked)
+    found = re.match(r"(\d{4})-(\d\d)-(\d\d)[ T](\d\d?):(\d\d)", text)
+    if found:
+        year, month, day, hour, minute = map(int, found.groups())
+        yearless = False
+    else:
+        found = re.match(r"([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,|\s+at)?\s+(\d{1,2})(?::(\d\d))?\s*(am|pm)?", text, re.I)
+        if not found or found.group(1).lower() not in MONTHS:
+            return None
+        month, day, hour = MONTHS[found.group(1).lower()], int(found.group(2)), int(found.group(3))
+        minute = int(found.group(4) or 0)
+        if found.group(5):
+            hour = hour % 12 + (12 if found.group(5).lower() == "pm" else 0)
+        year, yearless = base.year, True
+    try:
+        when = base.replace(year=year, month=month, day=day, hour=hour, minute=minute, second=0, microsecond=0)
+        if yearless and when.timestamp() < checked - 86400:
+            when = when.replace(year=year + 1)
+    except ValueError:
+        return None
+    return when.timestamp()
+
+
+def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tuple:
+    """Over BALANCE_USE_FIRST left: (0, soonest reset, -left), an unreadable reset after a known one;
+    then (1,) unread or stale, (2, -left) known but low, (3,) refused or below its floor.
     Reads the usage cache only; a stale row starts the lock-guarded background refresh."""
     if rung_unavailable(candidate, usage, min_usage):
-        return 2, 0.0
+        return (3,)
     if not candidate.meter:
-        return 1, 0.0
+        return (1,)
     rows = usage.rows(candidate.provider, candidate.account)
     checked = [row.get("checked_at") for row in rows]
     ages = [time.time() - float(item) if isinstance(item, (int, float)) and not isinstance(item, bool)
@@ -476,26 +551,35 @@ def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tupl
     if age is not None and age >= accounts.usage_ttl(candidate.provider):
         accounts.refresh_usage_in_background(candidate.provider)  # lock-guarded; never waits
     if age is None or age >= BALANCE_MAX_AGE:
-        return 1, 0.0
-    left = governing_remaining(quota_windows(candidate.provider, candidate.model,
-                                             [window for row in rows for window in row.get("windows") or []]))
-    return (0, -left) if left is not None else (1, 0.0)
+        return (1,)
+    windows = quota_windows(candidate.provider, candidate.model,
+                            [window for row in rows for window in row.get("windows") or []])
+    left = governing_remaining(windows)
+    if left is None:
+        return (1,)
+    if left <= BALANCE_USE_FIRST:
+        return (2, -left)
+    long_windows = [window for window in windows if isinstance(window, dict) and not is_short_window(window)
+                    and isinstance(window.get("remaining_percent"), (int, float))]
+    resets = [reset_time(window.get("reset_display"), time.time() - age) for window in long_windows]
+    known = [item for item in resets if item is not None and item > time.time() - 3600]
+    return (0, min(known) if known else float("inf"), -left)
 
 
 def balance_order(heads: list[Candidate], min_usage: float) -> list[int]:
-    """Indices of `heads` best first: most usage left (lowest window per pool), then unread, then
-    refused or low. Ties keep group order."""
+    """Indices of `heads` best first (see balance_rank). Ties keep group order."""
     usage = usage_snapshot()
     ranks = [balance_rank(item, usage, min_usage) for item in heads]
     return sorted(range(len(heads)), key=lambda index: ranks[index])
 
 
-def balance(candidates: list[Candidate], rungs: list[Candidate], peers: int, min_usage: float) -> list[Candidate]:
-    """Move the best of the first `peers` rungs' first pools to the front, in rank order."""
+def balance(candidates: list[Candidate], rungs: list[Candidate], peers: int, min_usage: float,
+            pinned: int = 0) -> list[Candidate]:
+    """Keep the `pinned` leading rungs first, then move the best of the next `peers` rungs' first pools up, in rank order."""
     if peers < 2:
         return candidates
     heads: list[int] = []
-    for item in rungs[:peers]:
+    for item in rungs[pinned:pinned + peers]:
         found = next((index for index, candidate in enumerate(candidates)
                       if index not in heads and (candidate.provider, candidate.model, candidate.effort)
                       == (item.provider, item.model, item.effort) and (not item.account or candidate.account == item.account)),
@@ -505,7 +589,9 @@ def balance(candidates: list[Candidate], rungs: list[Candidate], peers: int, min
     if len(heads) < 2:
         return candidates
     order = balance_order([candidates[index] for index in heads], min_usage)
-    return [candidates[heads[index]] for index in order] + [item for index, item in enumerate(candidates) if index not in heads]
+    first = [index for index in range(min(heads)) if index not in heads]  # pinned rungs (and their accounts) lead
+    return ([candidates[index] for index in first] + [candidates[heads[index]] for index in order]
+            + [item for index, item in enumerate(candidates) if index not in heads and index not in first])
 
 
 # --- sessions a route started ----------------------------------------------
@@ -622,7 +708,7 @@ def harness_effort(candidate: Candidate, effort: str, table: dict) -> str:
 def with_effort(candidates: list[Candidate], effort: str) -> list[Candidate]:
     if not effort:
         return candidates
-    table = load_tiers()
+    table = load_models()
     return [replace(item, effort=harness_effort(item, effort, table)) for item in candidates]
 
 
@@ -705,8 +791,9 @@ def panel_from_ladder(candidates: list[Candidate], min_usage: float, size: int) 
     return picked
 
 
-def expand_route(name: str, table: dict | None = None, balanced: bool = True) -> dict:
-    """A route's candidates. `balanced` False keeps a group's rank order (a resumed session)."""
+def expand_route(name: str, balanced: bool = True, allow_lower: bool = False, lowest_tier: str = "") -> dict:
+    """A route's candidates. `balanced` False keeps a group's rank order (a resumed session).
+    `allow_lower` and `lowest_tier` add the tiers below a tier route, as the route's own keys do."""
     path = os.environ.get("JAMSESSION_ROUTES")
     if name.startswith("group:"):  # a group runs as its own route; no routes file needed
         routes, route = {}, {"group": name[len("group:"):]}
@@ -726,21 +813,29 @@ def expand_route(name: str, table: dict | None = None, balanced: bool = True) ->
     elif "from" in route:
         result.update(kind="panel", size=int(route.get("size", len(route["from"]))),
                       candidates=drop_skipped([rung(entry) for entry in active_entries(route["from"], f"route '{name}'")]))
-    elif "group" in route:
-        group = route["group"]
+    elif "group" in route or "tier" in route:
+        group = route.get("group") or route.get("tier")
         if not isinstance(group, str) or not group:
             raise Failure("group must be a name")
-        rungs, peers = load_group(group)
+        if "tier" in route:
+            group = tier_name(group)
+        rungs, peers, pinned = load_group(group)
         rungs = tag_archetype(with_effort(rungs, route_effort(route)), f"group:{group}")
         candidates = drop_skipped(expand_accounts(apply_prefer(rungs, route.get("prefer")), requested_first=False))
         # A preference, a panel, a route that opts out, or a resume keeps the group's order.
         if balanced and not route.get("prefer") and "size" not in route and route.get("balance", True) is not False:
-            candidates = balance(candidates, rungs, peers, result["skip_below_usage"])
+            candidates = balance(candidates, rungs, peers, result["skip_below_usage"], pinned)
         if "size" in route:
             size = int(route["size"])
             result.update(kind="panel", size=size,
                           candidates=panel_from_ladder(candidates, result["skip_below_usage"], size))
         else:
+            lowest = str(route.get("lowest_tier") or lowest_tier)
+            if (allow_lower or route.get("allow_lower") or lowest) and group in tier_names():
+                lower = [item for tier in lower_tiers(group, True, lowest)
+                         for item in tag_archetype(load_group(tier)[0], f"group:{tier}")]
+                candidates = dedupe(candidates + drop_skipped(expand_accounts(
+                    with_effort(lower, route_effort(route)), requested_first=False)))
             result.update(kind="ladder", candidates=candidates)
     elif "archetype" in route:
         archetype = route["archetype"]
@@ -751,12 +846,6 @@ def expand_route(name: str, table: dict | None = None, balanced: bool = True) ->
     elif "rungs" in route:
         result.update(kind="ladder", candidates=drop_skipped(expand_accounts(
             [rung(entry) for entry in active_entries(route["rungs"], f"route '{name}'")], requested_first=False)))
-    elif "tier" in route:
-        table = table or load_tiers()
-        result.update(kind="ladder", candidates=drop_skipped(tier_ladder(
-            table, str(route["tier"]), str(route.get("effort", "default")),
-            str(route.get("prefer", "")), bool(route.get("allow_lower", False)),
-            str(route.get("lowest_tier", "")))))
     else:
         raise Failure(f"route '{name}' needs group, rungs, from, from_archetypes, archetype, or tier")
     return result
@@ -1104,7 +1193,7 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
     latest = latest or Latest()
     requested = candidates[0]
     if len(candidates) == 1:
-        print(f"failover: {requested.model} is not in the tiers table; no fallbacks", file=sys.stderr)
+        print(f"failover: {requested.model} is not in models.toml or any tier; no fallbacks", file=sys.stderr)
     tried, noted = 0, False
     for index, candidate in enumerate(candidates):
         try:
@@ -1119,7 +1208,8 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
         if blocked:
             print(f"failover: skipping {candidate.label()} ({blocked})", file=sys.stderr)
             continue
-        reason = skip_reason(candidate, access, usage, min_usage)
+        # A resume keeps its own pool down to its last percent: a new session elsewhere loses the conversation.
+        reason = skip_reason(candidate, access, usage, 0 if index == 0 and session != "new" else min_usage)
         if reason:
             print(f"failover: skipping {candidate.label()} ({reason})", file=sys.stderr)
             continue
@@ -1138,6 +1228,9 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
         if status == REFUSAL:
             print(f"failover: {candidate.label()} refused", file=sys.stderr)
             continue
+        if status == 0 and not reply.strip():
+            print("completion unknown: provider returned no answer; not retrying automatically", file=sys.stderr)
+            status = 1
         sys.stdout.buffer.write(reply)
         sys.stdout.buffer.flush()
         moved = candidate is not requested
@@ -1154,12 +1247,44 @@ def read_prompt(prompt: str) -> bytes:
     return sys.stdin.buffer.read() if prompt == "-" else prompt.encode()
 
 
+# --- avoid ----------------------------------------------------------------
+# `--avoid=codex,claude` drops every rung of those model families, whichever harness serves it,
+# so a second opinion comes from a different family. A name that is no family matches a provider.
+
+AVOID_NAMES = {"claude": "claude", "anthropic": "claude", "codex": "gpt", "gpt": "gpt", "openai": "gpt",
+                  "gemini": "gemini", "antigravity": "gemini", "google": "gemini", "grok": "grok", "xai": "grok",
+                  "devin": "swe", "swe": "swe", "muse": "wonder", "wonder": "wonder"}
+AVOID_FAMILIES = [("claude", r"fable|opus|sonnet|haiku|claude"), ("gpt", r"astra|sol\b|sol@|terra|luna|gpt|fusion"),
+                 ("gemini", r"neon|gemini"), ("grok", r"grok"), ("swe", r"swe"), ("wonder", r"wonder")]
+
+
+def avoid_family(candidate: Candidate) -> str:
+    text = f"{candidate.name} {candidate.model}".lower()
+    return next((family for family, pattern in AVOID_FAMILIES if re.search(pattern, text)), "")
+
+
+def avoid(candidates: list[Candidate], names: set[str]) -> list[Candidate]:
+    if not names:
+        return candidates
+    families = {AVOID_NAMES[name] for name in names if name in AVOID_NAMES}
+    kept = [item for item in candidates if avoid_family(item) not in families and item.provider not in names]
+    if not kept:
+        raise Failure(f"--avoid={','.join(sorted(names))} leaves no rung to run")
+    return kept
+
+
 def parse_options(args: list[str]) -> tuple[dict, list[str]]:
-    options = {"allow_lower": False, "lowest_tier": "", "min_usage": None, "worksheet": "", "route": "", "json": False}
+    options = {"allow_lower": False, "lowest_tier": "", "min_usage": None, "worksheet": "", "route": "", "json": False,
+               "avoid": set()}
     rest: list[str] = []
     iterator = iter(args)
     for arg in iterator:
-        if arg == "--allow-lower":
+        if arg == "--avoid" or arg.startswith("--avoid="):
+            value = arg.partition("=")[2] if "=" in arg else next(iterator, None)
+            if not value:
+                raise Failure("--avoid needs a family or provider, for example --avoid=codex,claude")
+            options["avoid"] |= {item.strip().lower() for item in value.split(",") if item.strip()}
+        elif arg == "--allow-lower":
             options["allow_lower"] = True
         elif arg == "--json":
             options["json"] = True
@@ -1198,7 +1323,8 @@ def main(argv: list[str]) -> int:
     if command == "route":
         if len(rest) != 1:
             raise Failure("route needs <name> [--json]")
-        route = expand_route(rest[0])
+        route = expand_route(rest[0], allow_lower=options["allow_lower"], lowest_tier=options["lowest_tier"])
+        route["candidates"] = avoid(route["candidates"], options["avoid"])
         if options["json"]:
             print(json.dumps({**route, "candidates": [candidate_json(c) for c in route["candidates"]]}))
         else:
@@ -1208,33 +1334,34 @@ def main(argv: list[str]) -> int:
                 print(candidate.route_label())
         return 0
     if command == "tiers":
-        table = load_tiers()
+        table = load_models()
         if not rest:
-            for tier in table["tiers"]:
-                for name in tier["models"]:
-                    vias = ", ".join(
-                        f"{v['harness']}:{v['id']}" + (f" account={v['account']}" if v.get("account") else "")
-                        for v in table["model"][name]["via"])
-                    print(f"{tier['name']}  {name:<12} {vias}")
+            for tier in tier_names():
+                for item in tier_rungs(table, tier):
+                    print(f"{tier:<10} {item.label()}" + ("" if item.meter else " meter=false"))
             return 0
         if len(rest) != 3:
             raise Failure("tiers takes [<provider> <model> <effort>] [--allow-lower] [--json]")
-        candidates = ladder(table, *rest, allow_lower=options["allow_lower"], lowest_tier=options["lowest_tier"])
+        candidates = avoid(ladder(table, *rest, allow_lower=options["allow_lower"], lowest_tier=options["lowest_tier"]),
+                           options["avoid"])
         if options["json"]:
             print(json.dumps([candidate_json(c) for c in candidates]))
         else:
             for candidate in candidates:
-                print(f"{candidate.tier or '-'}  {candidate.label()}" + ("" if candidate.meter else " meter=false"))
+                print(f"{candidate.tier or '-':<10} {candidate.label()}" + ("" if candidate.meter else " meter=false"))
         return 0
     if command == "run":
+        if not options["route"] and len(rest) == 4:  # `run <tier> <new|session> <read|edit> <prompt>`
+            options["route"], rest = f"group:{tier_name(rest[0])}", rest[1:]
         if options["route"]:
             if len(rest) != 3:
                 raise Failure("run --route needs <name> <new|session> <read|edit> <prompt>")
             session, access, prompt = rest
-            route = expand_route(options["route"], balanced=session == "new")
+            route = expand_route(options["route"], balanced=session == "new", allow_lower=options["allow_lower"],
+                                 lowest_tier=options["lowest_tier"])
             if route["kind"] == "panel":
                 raise Failure(f"route '{options['route']}' is a panel; run its members with `jamsession route`")
-            candidates = owner_first(route["candidates"], session)
+            candidates = owner_first(avoid(route["candidates"], options["avoid"]), session)
             min_usage = route["skip_below_usage"] if options["min_usage"] is None else options["min_usage"]
         else:
             if len(rest) != 6:
@@ -1248,8 +1375,8 @@ def main(argv: list[str]) -> int:
                 accounts.warn_bare(provider, named, session)
             except accounts.AccountError as error:
                 raise Failure(str(error)) from None
-            candidates = ladder(load_tiers(), provider, model, effort, options["allow_lower"],
-                                options["lowest_tier"], account)
+            candidates = avoid(ladder(load_models(), provider, model, effort, options["allow_lower"],
+                                      options["lowest_tier"], account), options["avoid"])
             min_usage = DEFAULT_MIN_USAGE if options["min_usage"] is None else options["min_usage"]
         if access not in ("read", "edit"):
             raise Failure("access must be read or edit")

@@ -1107,6 +1107,9 @@ def store_usage_report(raw: str) -> None:
     path = usage_cache_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        # One writer at a time: a torn or concurrent write would read as an empty cache and drop other providers' rows.
+        lock = open(path.with_name(path.name + ".lock"), "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
         old_rows: list = []
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
@@ -1138,11 +1141,12 @@ def store_usage_report(raw: str) -> None:
         fresh = [dict(row, checked_at=checked) for row in new_rows if isinstance(row, dict)]
         status = incoming.get("status") if isinstance(incoming.get("status"), str) else "partial"
         payload = {"schema_version": 1, "status": status, "providers": kept + fresh}
-        temporary = path.with_name(path.name + ".tmp")
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         temporary.write_text(json.dumps(payload) + "\n", encoding="utf-8")
         os.chmod(temporary, 0o600)
         temporary.replace(path)
         os.chmod(path, 0o600)
+        lock.close()
     except OSError:
         return
 
@@ -1239,11 +1243,14 @@ def prepare(kind: str, provider: str, session: str, named: str) -> tuple[str, bo
 
 
 def overlays(provider: str, session: str = "") -> list[dict[str, str]]:
-    """Static env for every account, recorded account first. At least one entry.
+    """Static env for a named account, or every account with the recorded one first.
 
     Keychain secrets are not included. History lookup must not resolve them.
     """
-    found = load().get(canonical(provider), [])
+    provider, named = split_spec(provider)
+    if named:
+        return [dict(_account(provider, named).env)]
+    found = load().get(provider, [])
     if not found:
         return [{}]
     recorded = lookup(provider, session)

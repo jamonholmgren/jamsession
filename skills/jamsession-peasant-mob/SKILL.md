@@ -16,30 +16,13 @@ restrictions into every brief; delegation does not remove them.
 
 ## Roster and preflight
 
-Run `jamsession status` and verify exact installed model IDs and effort support
-before inference. Attempt all eight lanes in one parallel wave; include failed
-preflights in the outcome ledger rather than inventing a slug or silently
-substituting a model. These are practical requested settings, not guarantees
-of equal effort pricing or subscription quota weights:
-
-| Provider | Model to resolve | Effort | Role |
-| --- | --- | --- | --- |
-| Codex | latest Luna (`luna@latest`) | max | Independent analyst |
-| Claude | latest Haiku (`haiku@latest`) | max | Independent analyst |
-| Devin | latest SWE-2.1 (`swe-2.1@latest`) | high | Independent analyst |
-| Muse | latest Wonder (`wonder@latest`), NOT Full | high | Independent analyst |
-| Antigravity | Gemini 4 Neon (`neon@latest`) | medium | Independent analyst |
-| Devin | latest SWE-2 Flash (`swe-2-flash@latest`) | max | Independent critic |
-| Copilot | MAI-Code-1.1-Flash (`mai-code-1.1-flash`) | high, support unverified | Independent analyst |
-| Native Grok | latest Grok (`grok@latest`) | high | Jester / contrarian |
-
-Jamon's native `copilot --model` catalog verifies `mai-code-1.1-flash`.
-The generic CLI effort flag does not establish model-specific `high` support.
-Verify that pairing through supported discovery; if unavailable, record the
-lane's failed preflight. Do not guess, downgrade or launch a different model.
+Run `jamsession tiers` and `jamsession status`. Attempt all eight lanes in one
+parallel wave: one per rung of the cheap and efficient tiers (seven), plus
+daily's Wonder; Grok is the jester / contrarian. Record failed preflights in
+the outcome ledger rather than substituting a model.
 
 Use these ceilings without a separate Fast, Ultra, Priority or other artificial
-premium boost. Do not raise Devin or Muse effort on an assumption of price
+premium boost. Do not raise a rung's effort on an assumption of price
 parity. More reasoning may still consume more ordinary tokens/quota. If a
 requested setting is unsupported or gated, leave that member behind; no retries,
 replacements, effort downgrades, provider hopping or usage-limit resets.

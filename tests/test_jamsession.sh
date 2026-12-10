@@ -17,7 +17,7 @@ unset JAMSESSION_HOME JAMSESSION_ADAPTER_DIR JAMSESSION_CONFIG JAMSESSION_SKILL_
   JAMSESSION_MUSE_ACCOUNT JAMSESSION_ANTIGRAVITY_ACCOUNT \
   JAMSESSION_SECURITY_BIN JAMSESSION_SPEND \
   JAMSESSION_ACCOUNT_KIND JAMSESSION_ACCOUNT_NAME JAMSESSION_ACCOUNT_BACKEND \
-  JAMSESSION_ACCOUNT_PROVIDER JAMSESSION_TIERS JAMSESSION_FAILOVER_STEP \
+  JAMSESSION_ACCOUNT_PROVIDER JAMSESSION_MODELS JAMSESSION_FAILOVER_STEP \
   JAMSESSION_USAGE_CACHE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -352,6 +352,7 @@ EOF
 
 cat >"$FAKE_BIN/claude-slow-usage" <<'EOF'
 #!/usr/bin/env bash
+[ "${1:-}" = -p ] && exit 1  # the screen version only: print mode fails, so usage falls back to the screen
 printf 'Claude Code v9\n'
 IFS= read -r command || exit 1
 [ "$command" = /usage ] || exit 1
@@ -777,6 +778,7 @@ check "Devin reports its extra usage balance" contains "$stdout_file" '"extra_us
 # A fake Claude usage TUI: an optional trust prompt, then one input line for /usage.
 cat >"$FAKE_BIN/claude-usage-tui" <<'EOF'
 #!/usr/bin/env bash
+[ "${1:-}" = -p ] && exit 1  # the screen version only: print mode fails, so usage falls back to the screen
 pwd -P >"$FAKE_LOG.cwd"
 if [ -n "${FAKE_TRUST:-}" ]; then
   printf 'Yes, I trust this folder\nEnter y/n: '
@@ -1024,6 +1026,7 @@ check "Claude usage waits for the delayed Fable window" contains "$stdout_file" 
 # First-run onboarding stops at the theme picker and never shows a usage screen.
 cat >"$FAKE_BIN/claude-onboarding" <<'EOF'
 #!/usr/bin/env bash
+[ "${1:-}" = -p ] && exit 1  # the screen version only: print mode fails, so usage falls back to the screen
 printf 'Welcome to Claude Code v9\n'
 printf 'Choose the text style that looks best with your terminal\n'
 sleep 30
@@ -1731,7 +1734,7 @@ RESOURCE_SKILL=jamsession-work-over-ssh
 RESOURCE_PACKAGE="$RESOURCE_SOURCE/skills/$RESOURCE_SKILL"
 RESOURCE_TARGET="$INSTALL_HOME/.agents/skills/$RESOURCE_SKILL"
 mkdir -p "$RESOURCE_SOURCE"
-cp "$ROOT/jamsession" "$ROOT/tiers.toml" "$ROOT/groups.toml" "$ROOT/accounts.toml.example" "$RESOURCE_SOURCE/"
+cp "$ROOT/jamsession" "$ROOT/models.toml" "$ROOT/groups.toml" "$ROOT/accounts.toml.example" "$RESOURCE_SOURCE/"
 cp -R "$ROOT/adapters" "$ROOT/usage" "$ROOT/skills" "$RESOURCE_SOURCE/"
 mkdir -p "$RESOURCE_PACKAGE/references" "$RESOURCE_PACKAGE/assets"
 printf '%s\n' references/guide.md assets/template.json >"$RESOURCE_PACKAGE/resources.txt"

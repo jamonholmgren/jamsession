@@ -127,9 +127,9 @@ class Screen:
             self._erase_line(first)
         elif final == "S":
             self._scroll(amount)
-        elif final == "s":
+        elif final == "s" and not parameters:
             self.saved_row, self.saved_column = self.row, self.column
-        elif final == "u":
+        elif final == "u" and not parameters:
             self.row, self.column = self.saved_row, self.saved_column
 
     def feed(self, text: str) -> None:
@@ -266,7 +266,8 @@ def visible_claude_models(screen: Screen) -> str | None:
             label = re.sub(r"\s*(?:\([^)]*\)|✔).*", "", parts[0]).strip().lower()
             description = parts[1] if len(parts) == 2 else parts[0]
             choices.append(f"{label} - {description}")
-    return "\n".join(choices) if len(choices) >= 2 and "Enter to set as default" in text else None
+    footer = "Enter to set as default" in text or "enter to save" in text
+    return "\n".join(choices) if len(choices) >= 2 and footer else None
 
 
 def command(provider: str, binary: str, directory: str) -> tuple[list[str], dict[str, str]]:
@@ -309,6 +310,19 @@ def muse_usage_text(usage: dict) -> str | None:
         reset_text = datetime.fromtimestamp(reset / 1000, timezone.utc).isoformat()
         rows.extend((label, f"{Decimal(str(used)):f}% used", f"Resets: {reset_text}"))
     return "\n".join(rows) if len(rows) > 1 else None
+
+
+MUSE_CLI_RE = re.compile(r"^(Window|Weekly):\s*([0-9]+(?:\.[0-9]+)?)% used, resets (in [0-9dhm ]+)$")
+
+
+def muse_cli_usage_text(text: str) -> str | None:
+    """`muse usage` prints one line per subscription window, e.g. "Weekly: 97% used, resets in 3d 22h"."""
+    rows = []
+    for line in text.splitlines():
+        match = MUSE_CLI_RE.match(line.strip())
+        if match:
+            rows.extend((f"Subscription {match.group(1).lower()}", f"{match.group(2)}% used", f"Resets: {match.group(3).strip()}"))
+    return "\n".join(rows) or None
 
 
 def muse_usage(binary: str, timeout: int) -> int:
@@ -374,6 +388,8 @@ def antigravity_usage_text(text: str) -> str | None:
         if len(fields) != 4 or fields[1] not in ANTIGRAVITY_LIMITS:
             continue
         label, limit, percent, reset = fields
+        if percent == "disabled":  # a 5-hour limit is off while its weekly limit is spent
+            continue
         if not label or not re.fullmatch(r"\d+(?:\.\d+)?%", percent):
             return None
         remaining = Decimal(percent[:-1])
@@ -396,7 +412,86 @@ def antigravity_usage_text(text: str) -> str | None:
     return "\n".join(rows) if rows else None
 
 
+AGY_WINDOWS = {"weekly": "Weekly Limit Remaining", "5h": "Five Hour Limit Remaining"}
+
+
+def antigravity_json_text(payload) -> str | None:
+    """`agy usage --json`: each model group's buckets, as the same tab-separated quota lines the text form prints."""
+    try:
+        groups = payload["command"]["data"]["groups"]
+        lines = []
+        for group in groups:
+            for bucket in group["buckets"]:
+                limit = AGY_WINDOWS.get(bucket.get("window"))
+                if not limit:
+                    continue
+                if bucket.get("disabled"):
+                    lines.append(f"{group['name']}\t{limit}\tdisabled\t")
+                    continue
+                fraction = bucket["remaining_fraction"]
+                if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not 0 <= fraction <= 1:
+                    return None
+                lines.append(f"{group['name']}\t{limit}\t{round(fraction * 100, 1):g}%\t{bucket.get('reset_time') or '1970-01-01T00:00:00Z'}")
+    except (KeyError, TypeError):
+        return None
+    return antigravity_usage_text("\n".join(lines))
+
+
+def antigravity_json_usage(binary: str, timeout: int) -> str | None:
+    with tempfile.TemporaryDirectory(prefix="jamsession-agy-usage-") as directory:
+        try:
+            result = subprocess.run([binary, "usage", "--json"], capture_output=True, text=True, timeout=timeout, cwd=directory,
+                                    stdin=subprocess.DEVNULL, env={**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "true"})
+        except subprocess.TimeoutExpired:
+            return None
+    if result.returncode:
+        return None
+    try:
+        return antigravity_json_text(json.loads(result.stdout))
+    except ValueError:
+        return None
+
+
+CLAUDE_LINE = re.compile(r"^(Current session|Current week \([^)]*\)):\s*(\d+(?:\.\d+)?)% used(?:\s*·\s*resets\s+(.+))?$")
+
+
+def claude_print_text(payload) -> str | None:
+    """`claude -p --output-format json /usage`: its report, as the window lines the screen reader would show."""
+    if not isinstance(payload, dict) or payload.get("is_error") or not isinstance(payload.get("result"), str):
+        return None
+    rows = []
+    for line in payload["result"].splitlines():
+        found = CLAUDE_LINE.match(line.strip())
+        if found:
+            rows.extend((found.group(1), f"{found.group(2)}% used", f"Resets: {found.group(3) or 'not exposed'}"))
+    return "\n".join(rows) if rows else None
+
+
+def claude_usage(binary: str, timeout: int) -> int:
+    """No model prompt: /usage is a local slash command (0 turns, $0). Runs from an empty folder."""
+    with tempfile.TemporaryDirectory(prefix="jamsession-claude-usage-") as directory:
+        try:
+            result = subprocess.run([binary, "-p", "--output-format", "json", "/usage"], capture_output=True, text=True,
+                                    timeout=timeout, cwd=directory, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return 1
+    try:
+        text = claude_print_text(json.loads(result.stdout)) if result.returncode == 0 else None
+    except ValueError:
+        text = None
+    if not text:
+        return 1
+    print(text)
+    return 0
+
+
 def antigravity_usage(binary: str, timeout: int) -> int:
+    started = time.monotonic()
+    text = antigravity_json_usage(binary, timeout)
+    if text:
+        print(text)
+        return 0
+    timeout = max(1, math.ceil(timeout - (time.monotonic() - started)))
     # /usage is a native slash command, not a model prompt. Use an empty cwd
     # and no resume flag so existing sessions and repository content stay out.
     with tempfile.TemporaryDirectory(prefix="jamsession-agy-usage-") as directory:
@@ -677,7 +772,7 @@ def grok_usage(binary: str, timeout: int) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) != 4 or sys.argv[1] not in {"grok", "copilot", "claude-models", "devin", "muse", "antigravity"}:
+    if len(sys.argv) != 4 or sys.argv[1] not in {"grok", "copilot", "claude", "claude-models", "devin", "muse", "antigravity"}:
         return 2
     provider, binary = sys.argv[1:3]
     try:
@@ -704,6 +799,11 @@ def main() -> int:
         timeout -= time.monotonic() - started
         if timeout <= 0:
             return 3
+    if provider == "claude":
+        try:
+            return claude_usage(binary, timeout)
+        except OSError:
+            return 1
     if provider == "antigravity":
         try:
             return antigravity_usage(binary, timeout)
@@ -712,7 +812,15 @@ def main() -> int:
     if provider == "muse":
         started = time.monotonic()
         try:
-            status = muse_usage(binary, timeout)
+            cli = subprocess.run([binary, "usage"], capture_output=True, text=True, timeout=min(timeout, 30), check=False)
+            text = muse_cli_usage_text(cli.stdout) if cli.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            text = None
+        if text:
+            print(text)
+            return 0
+        try:
+            status = muse_usage(binary, timeout - (time.monotonic() - started))
         except (OSError, ValueError, TypeError, OverflowError, AttributeError):
             print("Muse usage could not be read through its CLI protocol", file=sys.stderr)
             return 1

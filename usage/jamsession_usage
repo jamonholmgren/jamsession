@@ -419,9 +419,14 @@ provider_usage() {
       }
       ;;
     claude)
-      capture_tui claude "$(provider_bin JAMSESSION_CLAUDE_BIN claude)" --ax-screen-reader --safe-mode --permission-mode plan || return 1
-      text="$(cat "$CAPTURE_FILE")"
-      PROVIDER_WINDOWS="$(text_windows claude "$text")" || return 1
+      # Print mode's /usage first (no screen to scrape); the screen-reader capture if that fails.
+      if text="$(tui_usage claude "$(provider_bin JAMSESSION_CLAUDE_BIN claude)")" && PROVIDER_WINDOWS="$(text_windows claude "$text")"; then
+        :
+      else
+        capture_tui claude "$(provider_bin JAMSESSION_CLAUDE_BIN claude)" --ax-screen-reader --safe-mode --permission-mode plan || return 1
+        text="$(cat "$CAPTURE_FILE")"
+        PROVIDER_WINDOWS="$(text_windows claude "$text")" || return 1
+      fi
       ;;
     cursor)
       capture_tui cursor "$(provider_bin JAMSESSION_CURSOR_BIN cursor-agent)" --mode ask --trust || return 1

@@ -148,7 +148,7 @@ fetch usage/jamsession_failover.py usage/jamsession_failover.py
 fetch usage/jamsession_accounts.py usage/jamsession_accounts.py
 fetch usage/jamsession_hooks.py usage/jamsession_hooks.py
 fetch accounts.toml.example accounts.toml.example
-fetch tiers.toml tiers.toml
+fetch models.toml models.toml
 fetch groups.toml groups.toml
 fetch adapters/_jamsession_adapter_common adapters/_jamsession_adapter_common
 fetch adapters/_jamsession_devin_acp.py adapters/_jamsession_devin_acp.py
@@ -193,7 +193,8 @@ require_script usage/jamsession_failover.py
 require_script usage/jamsession_accounts.py
 require_script usage/jamsession_hooks.py
 require_line accounts.toml.example 'CLAUDE_CONFIG_DIR' "its account example"
-require_line tiers.toml '^tiers = ' "its tiers list"
+require_line models.toml '^\[model\.' "its model catalog"
+require_line groups.toml '^tiers = ' "its tiers list"
 require_line groups.toml '^\[group\.' "its groups"
 for provider in $PROVIDERS; do
   require_script "adapters/jamsession_$provider"
@@ -221,7 +222,8 @@ install_file usage/jamsession_failover.py "$BIN_DIR/jamsession_failover.py" 755
 install_file usage/jamsession_accounts.py "$BIN_DIR/jamsession_accounts.py" 755
 install_file usage/jamsession_hooks.py "$BIN_DIR/jamsession_hooks.py" 755
 install_file accounts.toml.example "$INSTALL_ROOT/accounts.toml.example" 644
-install_file tiers.toml "$INSTALL_ROOT/tiers.toml" 644
+install_file models.toml "$INSTALL_ROOT/models.toml" 644
+rm -f "$INSTALL_ROOT/tiers.toml"  # replaced by models.toml and the tiers in groups.toml
 install_file groups.toml "$INSTALL_ROOT/groups.toml" 644
 install_file adapters/_jamsession_adapter_common "$ADAPTER_DIR/_jamsession_adapter_common" 644
 install_file adapters/_jamsession_devin_acp.py "$ADAPTER_DIR/_jamsession_devin_acp.py" 644

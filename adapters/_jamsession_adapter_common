@@ -285,20 +285,19 @@ JAMSESSION_REFUSAL_LIMIT='(usage|spend|spending|rate|token|monthly|weekly|daily|
 JAMSESSION_REFUSAL_AUTH='not (logged|signed) in|not authenticated|unauthenticated|no authentication|please (run )?/?log ?in|(log|sign) ?in again|run [a-z-]+ (auth )?login|invalid[ _-](api[ _-]?key|token|credentials|x-api-key)|unauthori[sz]ed|authentication (required|failed|error)|(oauth )?token (has )?(expired|been revoked)'
 
 # Prints the status the adapter should exit with. A failed run is classified
-# from its error files and the reply's last lines; a "successful" run only when
-# its whole reply is a short notice, since providers print limit warnings on
-# stderr during runs that still succeed.
+# from its error files and the reply's last lines, including an empty successful
+# reply. Nonblank success is classified only from a short reply, since providers
+# print limit warnings on stderr during runs that still succeed.
 # Usage: status="$(jamsession_refusal_status <status> <reply-file> [error-file...])"
 jamsession_refusal_status() {
   local status="$1" reply="$2" text="" kind="" evidence=""
   shift 2
-  if [ "$status" -ne 0 ]; then
+  if [ "$status" -ne 0 ] || ! grep -q '[^[:space:]]' "$reply" 2>/dev/null; then
     [ $# -eq 0 ] || text="$(cat "$@" 2>/dev/null)"
     [ ! -f "$reply" ] || text="$text"$'\n'"$(tail -n 5 "$reply")"
   elif [ -f "$reply" ] && [ "$(grep -c . "$reply")" -le 3 ]; then
     text="$(cat "$reply")"
   fi
-  [ -n "$text" ] || { printf '%s\n' "$status"; return; }
   if evidence="$(printf '%s\n' "$text" | grep -Ei -m 1 -- "$JAMSESSION_REFUSAL_LIMIT")"; then
     kind=limit
   elif evidence="$(printf '%s\n' "$text" | grep -Ei -m 1 -- "$JAMSESSION_REFUSAL_AUTH")"; then

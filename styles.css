@@ -344,6 +344,43 @@ main > section > p { max-width: 62ch; color: var(--ink-soft); }
 }
 .how-grid p { color: var(--ink-soft); }
 
+/* ---------- tiers ---------- */
+
+.term-block { margin-top: 1.5rem; }
+.tier-table {
+  width: 100%;
+  margin-top: 1.75rem;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+}
+.tier-table th, .tier-table td {
+  text-align: left;
+  vertical-align: baseline;
+  padding: 0.8rem 1rem 0.8rem 0;
+  border-top: 1px solid var(--line);
+}
+.tier-table thead th {
+  border-top: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.tier-table tbody { border-bottom: 1px solid var(--line); }
+.tier-table tbody th { font-weight: 650; white-space: nowrap; }
+.tier-table td { color: var(--ink-soft); }
+.tier-table td:last-child { font-family: var(--mono); font-size: 0.8rem; padding-right: 0; }
+.tier-table .dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 0.6rem;
+  border-radius: 50%;
+  background: var(--tc);
+}
+.how-grid code { font-size: 0.88em; }
+
 /* ---------- skills ---------- */
 
 .skill-list {
@@ -421,6 +458,9 @@ footer p { margin: 0; }
 /* ---------- mobile ---------- */
 
 @media (max-width: 640px) {
+  .tier-table thead { display: none; }
+  .tier-table tr { display: grid; grid-template-columns: 1fr; padding-block: 0.7rem; border-top: 1px solid var(--line); }
+  .tier-table th, .tier-table td { border-top: 0; padding: 0.15rem 0; }
   main > section { margin-block: 3.25rem; }
 
   .install {

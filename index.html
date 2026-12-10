@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="Jam Session is a tiny CLI your coding agent uses to call Codex, Claude, Cursor, Grok, Copilot, Devin, Muse, and Antigravity — plus skills for multi-agent planning, review, panels, and delegation.">
+<meta name="description" content="Jam Session is a tiny CLI your coding agent uses to call Codex, Claude, Cursor, Grok, Copilot, Devin, Muse, and Antigravity — by tier or by model — plus skills for multi-agent planning, review, panels, and delegation.">
 <title>Jam Session — summon other agents</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -19,6 +19,7 @@
     <span class="by">by <a href="https://jamon.dev">Jamon</a></span>
   </div>
   <nav aria-label="Site">
+    <a href="#tiers">Tiers</a>
     <a href="#skills">Skills</a>
     <a href="https://github.com/jamonholmgren/jamsession">GitHub</a>
   </nav>
@@ -69,7 +70,7 @@
 
   <aside class="liner-note" aria-label="A note from Jamon">
     <p>I&rsquo;ve been creating and curating a set of skills and scripts since late 2025 and wanted to share a few of my most useful with my friends in the coding community. That&rsquo;s where Jam Session came from.</p>
-    <p>My favorites are ping-pong-planning and orchestrate-agent-work. I don&rsquo;t think a day goes by that I&rsquo;m not using those.</p>
+    <p>My favorites are the council panel (I still call it ping-pong planning) and orchestrate-agent-work. I don&rsquo;t think a day goes by that I&rsquo;m not using those.</p>
     <p>I&rsquo;d love to hear how you&rsquo;re using Jam Session! Send me a <a href="https://x.com/jamonholmgren">tweet</a> or an email at <a href="mailto:jamsession@jamon.dev">jamsession at jamon.dev</a>.</p>
     <p class="liner-note-byline">Jamon</p>
   </aside>
@@ -92,6 +93,79 @@
 
   <div class="divider" aria-hidden="true"><span class="mark"><i></i><i></i><i></i></span></div>
 
+  <section class="tiers" id="tiers" aria-labelledby="tiers-h">
+    <h2 id="tiers-h">Name a tier, not a model.</h2>
+    <p>Tell Jam Session how good the work needs to be. It picks the model and the effort, starts on whichever one resets soonest with usage to spare, and moves to the next one if a provider says no.</p>
+    <div class="install term-block">
+      <code id="tier-cmd">jamsession run daily new edit "Fix the flaky login test."</code>
+      <button type="button" class="copy" data-copy="tier-cmd" aria-label="Copy tier command">Copy</button>
+    </div>
+    <table class="tier-table">
+      <thead>
+        <tr><th scope="col">Tier</th><th scope="col">For</th><th scope="col">Rungs</th></tr>
+      </thead>
+      <tbody>
+        <tr style="--tc:var(--t-violet)"><th scope="row"><span class="dot" aria-hidden="true"></span>premium</th><td>Architecture, hard diagnosis, performance, design</td><td>Fable medium &middot; Astra high &middot; Neon xhigh</td></tr>
+        <tr style="--tc:var(--t-coral)"><th scope="row"><span class="dot" aria-hidden="true"></span>daily</th><td>Planning, building, ordinary task work</td><td>Neon medium &middot; Opus medium &middot; Sol high &middot; Wonder high</td></tr>
+        <tr style="--tc:var(--t-amber)"><th scope="row"><span class="dot" aria-hidden="true"></span>efficient</th><td>Implementation from a good plan</td><td>Sonnet high &middot; Terra high &middot; Grok high</td></tr>
+        <tr style="--tc:var(--t-teal)"><th scope="row"><span class="dot" aria-hidden="true"></span>cheap</th><td>Limited-scope work, babysitting</td><td>SWE-2.1 max &middot; Luna max &middot; Copilot Fusion &middot; Haiku max</td></tr>
+      </tbody>
+    </table>
+    <div class="how-grid">
+      <div>
+        <h3>Effort is part of the tier</h3>
+        <p>Each rung names a model <em>and</em> an effort, so the same model can sit in two tiers: Neon at xhigh is premium, Neon at medium is daily.</p>
+      </div>
+      <div>
+        <h3>Use it before it resets</h3>
+        <p>New runs start on the rung with over 10% left whose window resets soonest, so expiring usage isn&rsquo;t wasted; then the one with the most left. A resumed session stays with the account that started it, down to its last percent.</p>
+      </div>
+      <div>
+        <h3>Never costlier</h3>
+        <p>When a provider refuses, the run moves on inside its tier. <code>--allow-lower</code> lets it fall to cheaper tiers; it never climbs to a pricier one. <code>--avoid=codex,claude</code> keeps those model families out, for a second opinion from someone else.</p>
+      </div>
+      <div>
+        <h3>Yours to change</h3>
+        <p>Tiers live in <code>groups.toml</code>; <code>models.toml</code> says which CLIs serve each model. <code>jamsession tiers</code> shows the lineup.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="divider" aria-hidden="true"><span class="mark"><i></i><i></i><i></i></span></div>
+
+  <section class="toolkit" aria-labelledby="toolkit-h">
+    <h2 id="toolkit-h">One small interface for every agent CLI.</h2>
+    <p>Codex, Claude Code, Cursor, Grok, Copilot, Devin, Muse, and Antigravity all answer the same few commands.</p>
+    <div class="how-grid">
+      <div>
+        <h3>Sessions</h3>
+        <p><code>run</code> starts or resumes a session in <code>read</code> or <code>edit</code> mode, by tier or by exact model. <code>message</code> and <code>steer</code> talk to a running one; <code>list</code> and <code>which</code> find old ones.</p>
+      </div>
+      <div>
+        <h3>Usage</h3>
+        <p><code>jamsession usage</code> reads each provider&rsquo;s own quota screen &mdash; weekly windows, reset times, extra balance &mdash; without spending a prompt.</p>
+      </div>
+      <div>
+        <h3>Accounts and failover</h3>
+        <p>Add a second login or an API key with a budget. A refused run (limit, quota, or auth) tries the next account, then the same model elsewhere, then the rest of its tier.</p>
+      </div>
+      <div>
+        <h3>Routes and groups</h3>
+        <p>Name the work, not the model: a <code>routes.toml</code> maps each kind of job to a tier, a ranked group, or a panel of distinct models.</p>
+      </div>
+      <div>
+        <h3>Worksheets and recall</h3>
+        <p><code>--worksheet</code> logs every session and message. A fresh session picks up from the worksheet and uses <code>recall</code> to copy exact lines from earlier transcripts instead of trusting a summary.</p>
+      </div>
+      <div>
+        <h3>Watch</h3>
+        <p><code>jamsession watch</code> waits quietly for a completion marker to appear in a file, and can message a session when it does.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="divider" aria-hidden="true"><span class="mark"><i></i><i></i><i></i></span></div>
+
   <section class="coordination" aria-labelledby="coordination-h">
     <h2 id="coordination-h">More building. Less chatter.</h2>
     <p>Your agent supervises. Managers own tasks, workers take focused slices, and everyone gets time to work.</p>
@@ -102,7 +176,7 @@
       </div>
       <div>
         <h3>An inbox for the small stuff</h3>
-        <p>Low-priority notes wait in one inbox per user, addressed to a real session ID, with a sender and timestamp. Your agent reads them at its next checkpoint, without waking another session. Reading archives notes and clears those older than three days.</p>
+        <p>Low-priority notes wait in one inbox per user, addressed to a real session ID, with a sender and timestamp. Your agent reads them at its next checkpoint, without waking another session. Broadcasts reach every session in a project until they expire.</p>
       </div>
     </div>
   </section>
@@ -121,9 +195,15 @@
       </li>
       <li style="--tc:var(--t-amber)">
         <span class="dot" aria-hidden="true"></span>
-        <span class="skill-name">Ping-pong planning</span>
-        <span class="skill-desc">Agents challenge and refine a plan in sequence.</span>
-        <code>jamsession-ping-pong-planning</code>
+        <span class="skill-name">Council panel</span>
+        <span class="skill-desc">Agents from different families draft, challenge, and refine one plan. Premium seats are the Noble Court.</span>
+        <code>jamsession-council-panel</code>
+      </li>
+      <li style="--tc:var(--t-violet)">
+        <span class="dot" aria-hidden="true"></span>
+        <span class="skill-name">Peasant mob</span>
+        <span class="skill-desc">Eight cheaper lanes analyze in parallel, with feedback rounds and a light synthesizer.</span>
+        <code>jamsession-peasant-mob</code>
       </li>
       <li style="--tc:var(--t-coral)">
         <span class="dot" aria-hidden="true"></span>
@@ -152,8 +232,14 @@
       <li style="--tc:var(--t-teal)">
         <span class="dot" aria-hidden="true"></span>
         <span class="skill-name">Model recommendations</span>
-        <span class="skill-desc">Balances quality, cost, and availability using Jamon&rsquo;s model picks.</span>
+        <span class="skill-desc">Picks the tier for each kind of work, using Jamon&rsquo;s choices.</span>
         <code>jamsession-model-recommendations</code>
+      </li>
+      <li style="--tc:var(--t-amber)">
+        <span class="dot" aria-hidden="true"></span>
+        <span class="skill-name">Agent comparison</span>
+        <span class="skill-desc">Designs and scores controlled trials between agents, blind.</span>
+        <code>jamsession-run-agent-comparison</code>
       </li>
     </ul>
     <p class="skill-support">The orchestrator also has supporting skills for worksheets, worker discipline, and SSH. Your agent uses them when the work calls for them.</p>

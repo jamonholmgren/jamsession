@@ -36,8 +36,43 @@ class AntigravityQuotaTests(unittest.TestCase):
         for percent in ('101%', '-1%', 'nan%', 'unknown'):
             self.assertIsNone(reader.antigravity_usage_text(f'Gemini Models\tWeekly Limit Remaining\t{percent}\t2026-10-20T06:59:20Z'))
 
+    def test_muse_cli_usage_becomes_window_lines(self):
+        text = "Tier: Muse Code High Usage\nWindow: 3% used, resets in 4h 58m\nWeekly: 97% used, resets in 3d 22h\n"
+        self.assertEqual(reader.muse_cli_usage_text(text), "Subscription window\n3% used\nResets: in 4h 58m\nSubscription weekly\n97% used\nResets: in 3d 22h")
+        self.assertIsNone(reader.muse_cli_usage_text("Not signed in\n"))
+
     def test_session_tokens_are_not_quota(self):
         self.assertIsNone(reader.antigravity_usage_text('Total tokens: 12345'))
+
+    def test_json_report_keeps_a_spent_group_and_skips_its_disabled_limit(self):
+        payload = {"command": {"data": {"groups": [
+            {"name": "Gemini Models", "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.9, "reset_time": "2026-12-12T22:00:23Z"},
+                {"window": "5h", "remaining_fraction": 0.975, "reset_time": "2026-12-08T02:22:50Z"}]},
+            {"name": "Claude and GPT models", "buckets": [
+                {"window": "weekly", "remaining_fraction": 0, "reset_time": "2026-12-12T06:30:56Z"},
+                {"window": "5h", "disabled": True, "remaining_fraction": 1}]}]}}}
+        result = reader.antigravity_json_text(payload)
+        self.assertIn('Quota: claude_and_gpt_models_weekly|Claude and GPT models (weekly)\n100% used', result)
+        self.assertIn('Quota: gemini_models_five_hour|Gemini Models (5-hour)\n2.5% used', result)
+        self.assertNotIn('claude_and_gpt_models_five_hour', result)
+
+    def test_claude_print_usage_becomes_window_lines(self):
+        result = reader.claude_print_text({"is_error": False, "result":
+            "You are currently using your subscription\n\nCurrent week (all models): 9% used · resets Dec 14 at 6am (America/Los_Angeles)\n"
+            "Current week (Fable): 3% used · resets Dec 14 at 6am (America/Los_Angeles)\n  75%  Start fresh when you switch tasks"})
+        self.assertEqual(result, 'Current week (all models)\n9% used\nResets: Dec 14 at 6am (America/Los_Angeles)\n'
+                                 'Current week (Fable)\n3% used\nResets: Dec 14 at 6am (America/Los_Angeles)')
+        self.assertIsNone(reader.claude_print_text({"is_error": True, "result": "Current session: 3% used"}))
+
+    def test_claude_usage_reads_print_mode_json_without_a_screen(self):
+        payload = '{"is_error": false, "result": "Current week (all models): 9% used \u00b7 resets Dec 14 at 6am"}'
+        out = io.StringIO()
+        with patch.object(reader.subprocess, 'run', return_value=Mock(returncode=0, stdout=payload)) as run, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(reader.claude_usage('claude', 5), 0)
+        self.assertEqual(run.call_args.args[0], ['claude', '-p', '--output-format', 'json', '/usage'])
+        self.assertIn('9% used', out.getvalue())
 
     def test_invalid_reset_is_not_reported(self):
         self.assertIsNone(reader.antigravity_usage_text('Gemini Models\tWeekly Limit Remaining\t88%\tnot-a-date'))
@@ -45,7 +80,8 @@ class AntigravityQuotaTests(unittest.TestCase):
     def test_headless_reader_uses_only_native_usage_in_disposable_cwd(self):
         process = Mock(returncode=0)
         process.communicate.return_value = ('Gemini Models\tWeekly Limit Remaining\t88%\t2026-10-20T06:59:20Z', '')
-        with patch.object(reader.subprocess, 'Popen', return_value=process) as launch, patch.object(reader, 'stop_process') as stop, contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(reader, 'antigravity_json_usage', return_value=None), \
+                patch.object(reader.subprocess, 'Popen', return_value=process) as launch, patch.object(reader, 'stop_process') as stop, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(reader.antigravity_usage('agy', 5), 0)
         self.assertEqual(launch.call_args.args[0], ['agy', '-p', '/usage', '--print-timeout', '5s'])
         self.assertEqual(launch.call_args.kwargs['stdin'], subprocess.DEVNULL)
@@ -56,7 +92,8 @@ class AntigravityQuotaTests(unittest.TestCase):
     def test_headless_timeout_cleans_up_and_never_guesses_quota(self):
         process = Mock()
         process.communicate.side_effect = subprocess.TimeoutExpired('agy', 5)
-        with patch.object(reader.subprocess, 'Popen', return_value=process), patch.object(reader, 'stop_process') as stop:
+        with patch.object(reader, 'antigravity_json_usage', return_value=None), \
+                patch.object(reader.subprocess, 'Popen', return_value=process), patch.object(reader, 'stop_process') as stop:
             self.assertEqual(reader.antigravity_usage('agy', 5), 1)
         stop.assert_called_once_with(process)
 
@@ -462,6 +499,50 @@ time.sleep(30)
         self.assertIn("first-run setup", err)
         self.assertEqual(keys, b"")
         self.assertLess(elapsed, 5)
+
+
+class ScreenTests(unittest.TestCase):
+    def test_kitty_keyboard_and_parameterized_s_do_not_touch_saved_cursor(self):
+        screen = reader.Screen()
+        screen.feed("\x1b[3;5Hsaved\x1b[s\x1b[10;1H")
+        screen.feed("\x1b[?u\x1b[>5u\x1b[<u")
+        self.assertEqual((screen.row, screen.column), (9, 0))
+        screen.feed("\x1b[1;40s")
+        screen.feed("\x1b[u")
+        self.assertEqual((screen.row, screen.column), (2, 9))
+        screen.feed("X")
+        self.assertIn("savedX", screen.text())
+
+
+class ClaudeModelPickerTests(unittest.TestCase):
+    def picker(self, footer):
+        screen = reader.Screen()
+        lines = [
+            "Select model",
+            "",
+            "\u276f 1. Default (recommended)  Opus 5.5 \u00b7 Most capable for complex work",
+            "  2. Opus 5.5  Most capable for complex work",
+            "  3. Sonnet 5.5  Best for everyday tasks",
+            "",
+            footer,
+        ]
+        screen.feed("\r\n".join(lines))
+        return screen
+
+    def test_current_footer_is_parsed(self):
+        screen = self.picker("\u2191/\u2193 to navigate \u00b7 s to use this session only \u00b7 enter to save \u00b7 esc to cancel")
+        self.assertEqual(
+            reader.visible_claude_models(screen),
+            "default - Opus 5.5 \u00b7 Most capable for complex work\n"
+            "opus 5.5 - Most capable for complex work\n"
+            "sonnet 5.5 - Best for everyday tasks",
+        )
+
+    def test_legacy_footer_is_parsed(self):
+        self.assertIsNotNone(reader.visible_claude_models(self.picker("Enter to set as default")))
+
+    def test_missing_footer_is_not_parsed(self):
+        self.assertIsNone(reader.visible_claude_models(self.picker("esc to cancel")))
 
 
 class ProcessCleanupTests(unittest.TestCase):

@@ -64,7 +64,7 @@ class AccountHarness(unittest.TestCase):
         self.env = os.environ.copy()
         for name in ("JAMSESSION_HOME", "JAMSESSION_ADAPTER_DIR", "JAMSESSION_CLAUDE_ACCOUNT",
                      "JAMSESSION_CODEX_ACCOUNT", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
-                     "TEST_ACCOUNT_MARKER", "JAMSESSION_USAGE_JSON", "JAMSESSION_TIERS",
+                     "TEST_ACCOUNT_MARKER", "JAMSESSION_USAGE_JSON", "JAMSESSION_MODELS",
                      "JAMSESSION_USAGE_FIXTURE_DIR", "JAMSESSION_LATEST_CACHE",
                      "JAMSESSION_USAGE_CACHE", "JAMSESSION_FAILOVER_STEP"):
             self.env.pop(name, None)
@@ -235,7 +235,7 @@ class AccountCLITests(AccountHarness):
         ]}))
         reply = self.jam("run", "--failover", "claude:work", "new", "opus-test", "high", "edit", "hi",
                          extra={
-                             "JAMSESSION_TIERS": str(tiers),
+                             "JAMSESSION_MODELS": str(tiers),
                              "JAMSESSION_USAGE_JSON": str(usage),
                              "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
                          })
@@ -253,7 +253,7 @@ class AccountCLITests(AccountHarness):
         self.claude_accounts()
         tiers = self.root / "tiers.toml"
         tiers.write_text(opus_tiers('  { harness = "claude", id = "opus-test" },'))
-        extra = dict(INHERITED_AUTH, JAMSESSION_TIERS=str(tiers),
+        extra = dict(INHERITED_AUTH, JAMSESSION_MODELS=str(tiers),
                      JAMSESSION_LATEST_CACHE=str(self.root / "latest.json"))
         runs = {
             "named": self.jam("run", "claude:personal", "new", "default", "default", "edit", "hi", extra=extra),
@@ -409,6 +409,7 @@ class UsageAccountTests(unittest.TestCase):
             "#!/bin/sh\n"
             'printf \'%s %s%s%s\\n\' "${TEST_ACCOUNT_MARKER:-none}" "${CLAUDE_CODE_OAUTH_TOKEN:+oauth}" '
             '"${ANTHROPIC_API_KEY:+apikey}" "${ANTHROPIC_AUTH_TOKEN:+authtoken}" >>"$USAGE_LOG"\n'
+            'if [ "$1" = -p ]; then printf \'{"is_error":false,"result":"Current week (all models): 40%% used · resets Sep 7 at 7am"}\'; exit 0; fi\n'
             "printf 'Current week (all models)\\n40%% used\\nResets Sep 7 at 7am\\n"
             "Current week (Fable)\\n40%% used\\nResets Sep 7 at 7am\\n'\n"
             "sleep 2\n"
@@ -508,6 +509,7 @@ class RecallAccountTests(unittest.TestCase):
             "\n"
             "[claude.personal]\n"
             f'env = {{ CLAUDE_CONFIG_DIR = "{personal}" }}\n'
+            "\n[claude.default]\nenv = {}\n"
         )
         config = root / "config"
         config.write_text("")
@@ -523,8 +525,8 @@ class RecallAccountTests(unittest.TestCase):
             "JAMSESSION_CWD": str(root),
         })
 
-        def recall(session, phrase):
-            return subprocess.run([str(ROOT / "jamsession"), "recall", "claude", session, phrase],
+        def recall(session, phrase, provider="claude"):
+            return subprocess.run([str(ROOT / "jamsession"), "recall", provider, session, phrase],
                                   env=env, capture_output=True, text=True, timeout=30)
 
         work_reply = recall("work-session", "work-account-history")
@@ -535,6 +537,23 @@ class RecallAccountTests(unittest.TestCase):
         self.assertIn("personal-account-history", personal_reply.stdout)
         missing = recall("personal-session", "work-account-history")
         self.assertEqual(missing.returncode, 1, missing.stderr)
+        for directory, text in ((work, "selected-history"), (personal, "other-history")):
+            (directory / "projects/repo/shared-session.jsonl").write_text(claude_record(text))
+        selected = recall("shared-session", "history", "claude:work")
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        self.assertIn("selected-history", selected.stdout)
+        self.assertNotIn("other-history", selected.stdout)
+        wrong_account = recall("personal-session", "history", "claude:work")
+        self.assertNotEqual(wrong_account.returncode, 0)
+        self.assertNotIn("personal-account-history", wrong_account.stdout)
+        unknown = recall("shared-session", "history", "claude:missing")
+        self.assertEqual(unknown.returncode, 2)
+        self.assertIn("no account", unknown.stderr)
+        self.assertNotIn("Traceback", unknown.stderr)
+        env["CLAUDE_CONFIG_DIR"] = str(personal)
+        inherited = recall("personal-session", "history", "claude:default")
+        self.assertNotEqual(inherited.returncode, 0)
+        self.assertNotIn("personal-account-history", inherited.stdout)
 
 
 class ShippedAccountFilesTests(unittest.TestCase):
@@ -546,8 +565,8 @@ class ShippedAccountFilesTests(unittest.TestCase):
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(reply.stdout, "")
 
-    def test_shipped_tiers_do_not_name_an_account(self):
-        table = tomllib.loads((ROOT / "tiers.toml").read_text())
+    def test_shipped_models_do_not_name_an_account(self):
+        table = tomllib.loads((ROOT / "models.toml").read_text())
         named = [via.get("account") for entry in table["model"].values() for via in entry["via"] if via.get("account")]
         self.assertEqual(named, [])
 
@@ -629,7 +648,7 @@ class PlainProviderTests(AccountHarness):
         tiers.write_text(opus_tiers('  { harness = "claude", id = "opus-test" },'))
         failover = self.jam(
             "run", "--failover", "--min-usage", "0", "claude", "new", "opus-test", "high", "edit", "hi",
-            extra={"JAMSESSION_TIERS": str(tiers), "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json")})
+            extra={"JAMSESSION_MODELS": str(tiers), "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json")})
         self.assertEqual(failover.returncode, 0, failover.stderr)
         self.assertIn("ran: provider=claude ", failover.stderr)
         self.assertNotIn("provider=claude:", failover.stderr)
@@ -650,7 +669,7 @@ class PlainProviderTests(AccountHarness):
         tiers.write_text(opus_tiers('  { harness = "claude", id = "opus-test" },'))
         failover = self.jam(
             "run", "--failover", "--min-usage", "0", "claude", "new", "opus-test", "high", "edit", "hi",
-            extra={"JAMSESSION_TIERS": str(tiers), "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json")})
+            extra={"JAMSESSION_MODELS": str(tiers), "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json")})
         self.assertEqual(failover.returncode, 0, failover.stderr)
         self.assertIn("MARKER=only", failover.stdout)
         self.assertIn("ran: provider=claude ", failover.stderr)
@@ -672,7 +691,7 @@ class FailoverOrderTests(AccountHarness):
         adapter.write_text(REFUSAL_ADAPTER)
         adapter.chmod(0o755)
         self.tiers = self.root / "tiers.toml"
-        self.extra = {"JAMSESSION_TIERS": str(self.tiers), "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json")}
+        self.extra = {"JAMSESSION_MODELS": str(self.tiers), "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json")}
 
     def test_three_accounts_fail_over_in_file_order(self):
         self.write_accounts(
@@ -750,7 +769,7 @@ class CodexWorkspaceTests(AccountHarness):
         failover = self.jam(
             "run", "--failover", "codex", "new", "opus-test", "high", "edit", "hi",
             extra={
-                "JAMSESSION_TIERS": str(tiers),
+                "JAMSESSION_MODELS": str(tiers),
                 "JAMSESSION_USAGE_JSON": str(usage),
                 "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
             })
@@ -867,7 +886,7 @@ class KeychainAndBudgetTests(AccountHarness):
         )
         tiers = self.root / "tiers.toml"
         tiers.write_text(opus_tiers('  { harness = "claude", id = "opus-test" },'))
-        extra = dict(self.base, JAMSESSION_TIERS=str(tiers), JAMSESSION_LATEST_CACHE=str(self.root / "latest.json"))
+        extra = dict(self.base, JAMSESSION_MODELS=str(tiers), JAMSESSION_LATEST_CACHE=str(self.root / "latest.json"))
         failover = self.jam(
             "run", "--failover", "--min-usage", "0", "claude", "new", "opus-test", "high", "edit", "hi",
             extra=extra)
@@ -1077,6 +1096,27 @@ def session_and_week(session_left, week_left):
     )
 
 
+class UsageCacheLockTests(unittest.TestCase):
+    def test_a_report_waits_for_the_cache_lock_and_keeps_the_other_writers_rows(self):
+        import fcntl
+        import threading
+        temp = tempfile.TemporaryDirectory(prefix="jamsession-usage-lock-")
+        self.addCleanup(temp.cleanup)
+        cache = Path(temp.name) / "usage.json"
+        with unittest.mock.patch.dict(os.environ, {"JAMSESSION_USAGE_CACHE": str(cache)}):
+            sys.path.insert(0, str(ROOT / "usage"))
+            import jamsession_accounts
+            with open(cache.with_name(cache.name + ".lock"), "a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                writer = threading.Thread(target=jamsession_accounts.store_usage_report, args=(usage_report(),))
+                writer.start()
+                writer.join(0.5)
+                self.assertTrue(writer.is_alive(), "the report wrote while another writer held the lock")
+                cache.write_text(json.dumps({"schema_version": 1, "providers": [{"agent": "grok", "status": "ok"}]}))
+            writer.join(5)
+        self.assertEqual({row["agent"] for row in json.loads(cache.read_text())["providers"]}, {"claude", "grok"})
+
+
 class UsageThresholdTests(AccountHarness):
     def setUp(self):
         super().setUp()
@@ -1084,7 +1124,7 @@ class UsageThresholdTests(AccountHarness):
         self.tiers.write_text(opus_tiers('  { harness = "claude", id = "opus-test" },'))
         self.usage = self.root / "usage.json"
         self.extra = {
-            "JAMSESSION_TIERS": str(self.tiers),
+            "JAMSESSION_MODELS": str(self.tiers),
             "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
             "JAMSESSION_USAGE_JSON": str(self.usage),
         }
@@ -1325,7 +1365,7 @@ class BareProviderWarningTests(AccountHarness):
         ))
         reply = self.jam(
             "run", "--failover", "--min-usage", "0", "claude", "new", "opus-test", "high", "edit", "hi",
-            extra={"JAMSESSION_TIERS": str(tiers), "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json")})
+            extra={"JAMSESSION_MODELS": str(tiers), "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json")})
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(reply.stderr.count("several claude accounts"), 1)
         self.assertIn("Using claude:personal.", reply.stderr)
@@ -1484,7 +1524,7 @@ class GrokAccountTests(unittest.TestCase):
                 {"bucket_id": "monthly", "label": "Monthly limit", "remaining_percent": 80, "window_minutes": 43200}]},
         ]}))
         fail = self.jam("run", "--failover", "grok", "new", "grok-4.7", "high", "edit", "hi", extra={
-            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_MODELS": str(tiers),
             "JAMSESSION_USAGE_JSON": str(low_heavy),
             "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
         })
@@ -1501,7 +1541,7 @@ class GrokAccountTests(unittest.TestCase):
                 {"bucket_id": "monthly", "label": "Monthly limit", "remaining_percent": 80, "window_minutes": 43200}]},
         ]}))
         credit_fail = self.jam("run", "--failover", "grok", "new", "grok-4.7", "high", "edit", "hi", extra={
-            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_MODELS": str(tiers),
             "JAMSESSION_USAGE_JSON": str(ok_usage),
             "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
             "FAKE_HEAVY_402": "1",
@@ -1619,7 +1659,7 @@ class GrokAccountTests(unittest.TestCase):
                 {"bucket_id": "monthly", "label": "Monthly limit", "remaining_percent": 80, "window_minutes": 43200}]},
         ]}))
         fail = self.jam("run", "--failover", "grok", "new", "grok-4.7", "high", "edit", "hi", extra={
-            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_MODELS": str(tiers),
             "JAMSESSION_USAGE_JSON": str(ok_usage),
             "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
         })
@@ -1639,7 +1679,7 @@ class GrokAccountTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, f"{cmd}: {res.stderr}")
             self.assertNotIn("warning: grok:", res.stdout, f"{cmd}: {res.stdout}")
         fixed = self.jam("run", "--failover", "grok", "new", "grok-4.7", "high", "edit", "hi", extra={
-            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_MODELS": str(tiers),
             "JAMSESSION_USAGE_JSON": str(ok_usage),
             "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
         })
@@ -1749,7 +1789,7 @@ class GrokAccountTests(unittest.TestCase):
         usage_file = self.root / "usage-partial.json"
         usage_file.write_text(usage_json.stdout)
         fail = self.jam("run", "--failover", "grok", "new", "grok-4.7", "low", "edit", "hi", extra={
-            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_MODELS": str(tiers),
             "JAMSESSION_USAGE_JSON": str(usage_file),
             "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
         })
@@ -1761,7 +1801,7 @@ class GrokAccountTests(unittest.TestCase):
         # Missing pinned binary skips heavy cleanly and fails over to cursor.
         pinned_bin.unlink()
         missing = self.jam("run", "--failover", "grok", "new", "grok-4.7", "low", "edit", "hi", extra={
-            "JAMSESSION_TIERS": str(tiers),
+            "JAMSESSION_MODELS": str(tiers),
             "JAMSESSION_USAGE_JSON": str(usage_file),
             "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
         })

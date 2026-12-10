@@ -22,6 +22,26 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ["JAMSESSION_USAGE_REFRESH"] = "0"
 
 REFUSAL = 75
+# A fixed set of tiers, so these tests never follow the shipped groups.toml.
+TIERS_GROUPS = Path(tempfile.mkdtemp(prefix="jamsession-test-tiers-")) / "groups.toml"
+TIERS_GROUPS.write_text(
+    'tiers = ["premium", "daily", "efficient", "cheap"]\n'
+    '[group.premium]\nrungs = [\n'
+    '  { provider = "claude", model = "fable@latest", effort = "medium" },\n'
+    '  { provider = "codex", model = "astra@latest", effort = "high" },\n'
+    '  { provider = "antigravity", model = "neon@latest", effort = "xhigh" },\n]\n'
+    '[group.daily]\nrungs = [\n'
+    '  { provider = "antigravity", model = "neon@latest", effort = "medium" },\n'
+    '  { provider = "claude", model = "opus@latest", effort = "medium" },\n'
+    '  { provider = "codex", model = "sol@latest", effort = "high" },\n]\n'
+    '[group.efficient]\nrungs = [\n'
+    '  { provider = "devin", model = "swe-2.1@latest", effort = "max", meter = false },\n'
+    '  { provider = "claude", model = "sonnet@latest", effort = "high" },\n'
+    '  { provider = "codex", model = "terra@latest", effort = "high" },\n]\n'
+    '[group.cheap]\nrungs = [\n'
+    '  { provider = "codex", model = "luna@latest", effort = "max" },\n'
+    '  { provider = "claude", model = "haiku@latest", effort = "max" },\n]\n')
+os.environ["JAMSESSION_GROUPS"] = str(TIERS_GROUPS)
 spec = importlib.util.spec_from_file_location("failover", ROOT / "usage" / "jamsession_failover.py")
 failover = importlib.util.module_from_spec(spec)
 sys.modules["failover"] = failover
@@ -106,6 +126,23 @@ class AdapterRefusalTests(unittest.TestCase):
                 reply = self.run_adapter(provider, 1, **REFUSAL_OUTPUT[provider])
                 self.assertEqual(reply.returncode, REFUSAL, reply.stderr)
                 self.assertRegex(reply.stderr, r"(?m)^refusal: (limit|auth): ")
+
+    def test_file_only_success_preserves_status_but_not_hidden_refusals(self):
+        for provider, output in (("grok", " \n"), ("antigravity", json.dumps({"status": "SUCCESS", "conversation_id": "c1", "response": " \n"}))):
+            with self.subTest(provider=provider):
+                reply = self.run_adapter(provider, 0, FAKE_STDOUT=output)
+                self.assertEqual(reply.returncode, 0, reply.stderr)
+                self.assertIn("session:", reply.stderr)
+                refused = self.run_adapter(provider, 0, FAKE_STDOUT=output,
+                                           FAKE_STDERR="error: 429 Too Many Requests: rate limit exceeded\n")
+                self.assertEqual(refused.returncode, REFUSAL, refused.stderr)
+
+    def test_antigravity_terminal_result_survives_trailing_status(self):
+        output = json.dumps({"event": "result", "result": {"status": "SUCCESS", "conversation_id": "c1", "response": "answer"}})
+        output += "\n" + json.dumps({"status": "idle"})
+        reply = self.run_adapter("antigravity", 0, FAKE_STDOUT=output)
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(reply.stdout, "answer")
 
     def test_each_adapter_keeps_an_ordinary_failure(self):
         for provider in PROVIDERS:
@@ -199,37 +236,45 @@ class LatestTests(unittest.TestCase):
 
 
 def table():
-    return failover.load_tiers(ROOT / "tiers.toml")
+    return failover.load_models(ROOT / "models.toml")
 
 
 class LadderTests(unittest.TestCase):
     def test_failover_never_moves_to_a_costlier_tier(self):
-        tiers = table()
-        rank = {tier["name"]: index for index, tier in enumerate(tiers["tiers"])}
-        for name, entry in tiers["model"].items():
+        models = table()
+        rank = {name: index for index, name in enumerate(failover.tier_names())}
+        rank[""] = len(rank)
+        for name, entry in models["model"].items():
             for via in entry["via"]:
                 for allow_lower in (False, True):
-                    candidates = failover.ladder(tiers, via["harness"], via["id"], "high", allow_lower)
+                    candidates = failover.ladder(models, via["harness"], via["id"], "high", allow_lower)
                     start = rank[candidates[0].tier]
                     with self.subTest(model=name, harness=via["harness"], allow_lower=allow_lower):
                         self.assertTrue(all(rank[c.tier] >= start for c in candidates))
                         if not allow_lower:
                             self.assertTrue(all(rank[c.tier] == start for c in candidates))
 
-    def test_same_model_through_other_harnesses_comes_first_devin_first(self):
+    def test_same_model_through_other_harnesses_comes_first_then_its_tier(self):
         with mock.patch.object(failover.accounts, "load", return_value={}):
             candidates = failover.ladder(table(), "claude", "claude-opus-5-5", "medium")
         self.assertEqual([(c.provider, c.name) for c in candidates[:2]], [("claude", "opus"), ("devin", "opus")])
-        self.assertEqual({c.name for c in candidates[2:]}, {"sol"})
+        self.assertEqual({c.name for c in candidates[2:]}, {"neon", "sol"})
+
+    def test_effort_picks_the_tier_and_an_unlisted_effort_never_goes_costlier(self):
+        models = table()
+        self.assertEqual(failover.ladder(models, "antigravity", "neon@latest", "xhigh")[0].tier, "premium")
+        self.assertEqual(failover.ladder(models, "antigravity", "neon@latest", "medium")[0].tier, "daily")
+        self.assertEqual(failover.ladder(models, "antigravity", "neon@latest", "high")[0].tier, "daily")
 
     def test_lower_tiers_only_with_allow_lower(self):
-        tiers = table()
-        self.assertNotIn("C", {c.tier for c in failover.ladder(tiers, "codex", "gpt-6.1-sol", "high")})
-        self.assertIn("C", {c.tier for c in failover.ladder(tiers, "codex", "gpt-6.1-sol", "high", True)})
+        models = table()
+        self.assertNotIn("efficient", {c.tier for c in failover.ladder(models, "codex", "gpt-6.1-sol", "high")})
+        self.assertIn("efficient", {c.tier for c in failover.ladder(models, "codex", "gpt-6.1-sol", "high", True)})
 
-    def test_lowest_tier_caps_how_far_failover_falls(self):
-        tiers = failover.ladder(table(), "codex", "gpt-6.1-sol", "high", lowest_tier="C")
-        self.assertEqual({c.tier for c in tiers}, {"B", "C"})
+    def test_lowest_tier_caps_how_far_failover_falls_and_letters_still_work(self):
+        for lowest in ("efficient", "C"):
+            tiers = failover.ladder(table(), "codex", "gpt-6.1-sol", "high", lowest_tier=lowest)
+            self.assertEqual({c.tier for c in tiers}, {"daily", "efficient"})
 
     def test_an_unknown_model_has_no_fallbacks(self):
         self.assertEqual(len(failover.ladder(table(), "copilot", "gpt-4.1", "high")), 1)
@@ -294,7 +339,7 @@ class FailoverRunTests(unittest.TestCase):
             self.usage.write_text(json.dumps({"providers": usage}))
         root = Path(self.temp.name)
         env = dict(os.environ, JAMSESSION_CLI=str(self.cli), FAKE_CALLS=str(self.calls), FAKE_PLAN=json.dumps(plan),
-                   JAMSESSION_USAGE_JSON=str(self.usage), JAMSESSION_TIERS=str(ROOT / "tiers.toml"),
+                   JAMSESSION_USAGE_JSON=str(self.usage), JAMSESSION_MODELS=str(ROOT / "models.toml"),
                    JAMSESSION_ROUTES=str(self.routes), JAMSESSION_ADAPTER_DIR=str(self.adapters),
                    JAMSESSION_LATEST_CACHE=str(root / "latest.json"),
                    JAMSESSION_ACCOUNTS=str(root / "no-accounts.toml"),
@@ -306,6 +351,14 @@ class FailoverRunTests(unittest.TestCase):
                                env=env, capture_output=True, text=True, timeout=30)
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
         return reply, calls
+
+    def test_empty_success_preserves_session_and_never_replays_work(self):
+        reply, calls = self.run_helper({"claude": [0, " \n", "session: empty-turn\n"], "devin": [0, "answer"]},
+                                       "run", "claude", "new", "claude-opus-5-5", "medium", "edit", "do it")
+        self.assertEqual(reply.returncode, 1, reply.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("session: empty-turn", reply.stderr)
+        self.assertIn("completion unknown", reply.stderr)
 
     def test_a_refusal_moves_to_the_same_model_on_devin_and_reports_what_ran(self):
         reply, calls = self.run_helper({"claude": [REFUSAL, "Claude AI usage limit reached"], "devin": [0, "answer"]},
@@ -333,7 +386,7 @@ class FailoverRunTests(unittest.TestCase):
         low = [{"agent": "devin", "status": "ok", "windows": [{"remaining_percent": 10}]}]
         reply, calls = self.run_helper({"claude": [REFUSAL, ""]},
                                        "run", "claude", "new", "claude-opus-5-5", "medium", "edit", "do it", usage=low)
-        self.assertEqual([call[1] for call in calls], ["claude", "codex"])  # codex usage is unread
+        self.assertEqual([call[1] for call in calls], ["claude", "antigravity"])  # antigravity usage is unread
         self.assertIn("skipping devin claude-opus-5-5 medium (usage 10% left", reply.stderr)
 
     def test_antigravity_skips_by_its_model_groups_weekly_window_only(self):
@@ -351,7 +404,7 @@ class FailoverRunTests(unittest.TestCase):
             self.assertIn("usage 5% left", failover.skip_reason(neon, "edit", usage, 10))
 
     def test_every_refusal_exits_75_without_printing_a_refusal_as_the_answer(self):
-        plan = {name: [REFUSAL, "limit reached"] for name in ("claude", "devin", "codex")}
+        plan = {name: [REFUSAL, "limit reached"] for name in ("claude", "devin", "codex", "antigravity")}
         reply, calls = self.run_helper(plan, "run", "claude", "new", "claude-opus-5-5", "medium", "edit", "do it")
         self.assertEqual(reply.returncode, REFUSAL)
         self.assertEqual(reply.stdout, "")
@@ -374,7 +427,8 @@ class FailoverRunTests(unittest.TestCase):
     def test_read_runs_skip_edit_only_harnesses(self):
         reply, calls = self.run_helper({"claude": [REFUSAL, ""]},
                                        "run", "claude", "new", "claude-opus-5-5", "medium", "read", "look")
-        self.assertEqual([call[1] for call in calls], ["claude", "codex"])
+        self.assertNotIn("devin", [call[1] for call in calls])
+        self.assertEqual(reply.returncode, 0, reply.stderr)
 
     def test_a_read_run_on_antigravity_uses_edit_with_a_no_writes_line(self):
         reply, calls = self.run_helper({}, "run", "antigravity", "new", "gemini-4-neon", "medium", "read", "look")
@@ -385,21 +439,32 @@ class FailoverRunTests(unittest.TestCase):
         self.assertTrue(calls[0][-1].startswith("Do not modify"))
         self.assertTrue(calls[0][-1].endswith("look"))
 
-    def test_a_route_capped_at_tier_c_never_reaches_d_or_f(self):
-        self.routes.write_text('[route.night]\ntier = "B"\neffort = "medium"\nlowest_tier = "C"\n')
-        plan = {name: [REFUSAL, "limit reached"] for name in ("claude", "devin", "cursor", "codex", "grok", "muse")}
+    def test_a_route_capped_at_a_tier_never_reaches_a_cheaper_one(self):
+        self.routes.write_text('[route.night]\ntier = "daily"\neffort = "medium"\nlowest_tier = "efficient"\n')
+        plan = {name: [REFUSAL, "limit reached"] for name in PROVIDERS}
         reply, calls = self.run_helper(plan, "run", "--route", "night", "new", "edit", "fix")
         self.assertEqual(reply.returncode, REFUSAL)
         self.assertIn("all routes refused", reply.stderr)
         tried = {failover.find_model(table(), call[1], call[3]) for call in calls}
         self.assertIn("terra", tried)
-        self.assertEqual({failover.tier_of(table())[name][1] for name in tried}, {"B", "C"})
+        self.assertFalse(tried & {"luna", "haiku", "fable", "astra"}, tried)
 
     def test_a_tier_route_expands_and_fails_over(self):
-        self.routes.write_text('[defaults]\nskip_below_usage = 25\n[route.doctor]\ntier = "B"\neffort = "medium"\n')
-        reply, calls = self.run_helper({"devin": [REFUSAL, ""]}, "run", "--route", "doctor", "new", "edit", "fix")
+        self.routes.write_text('[defaults]\nskip_below_usage = 25\n[route.doctor]\ntier = "daily"\neffort = "medium"\n')
+        reply, calls = self.run_helper({"antigravity": [REFUSAL, ""]}, "run", "--route", "doctor", "new", "edit", "fix")
         self.assertEqual(reply.returncode, 0, reply.stderr)
-        self.assertEqual([call[1] for call in calls], ["devin", "claude"])
+        self.assertEqual([call[1] for call in calls], ["antigravity", "claude"])
+
+    def test_a_tier_runs_in_place_of_a_provider_and_model(self):
+        reply, calls = self.run_helper({"antigravity": [REFUSAL, ""]}, "run", "daily", "new", "edit", "fix")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual([call[1:5] for call in calls], [["antigravity", "new", "gemini-4-neon", "medium"],
+                                                         ["claude", "new", "claude-opus-5-5", "medium"]])
+        reply, calls = self.run_helper({}, "run", "C", "new", "edit", "more")
+        self.assertEqual(calls[-1][1:3], ["devin", "new"])  # a letter still names a tier: C is efficient
+        reply, _ = self.run_helper({}, "run", "nosuch", "new", "edit", "fix")
+        self.assertEqual(reply.returncode, 2)
+        self.assertIn("unknown tier", reply.stderr)
 
     def test_a_route_rung_accepts_provider_account(self):
         self.routes.write_text(
@@ -438,7 +503,7 @@ class FailoverRunTests(unittest.TestCase):
             '  { provider = "antigravity", model = "neon@latest", effort = "xhigh" },\n'
             "]\n")
         os.environ["JAMSESSION_GROUPS"] = str(groups)
-        self.addCleanup(os.environ.pop, "JAMSESSION_GROUPS", None)
+        self.addCleanup(os.environ.__setitem__, "JAMSESSION_GROUPS", str(TIERS_GROUPS))
 
     def test_a_group_route_and_prefer_reorder_the_ladder(self):
         self.write_groups()
@@ -457,6 +522,16 @@ class FailoverRunTests(unittest.TestCase):
         reply, _ = self.run_helper({}, "route", "group:daily")
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertIn("archetype=group:daily", reply.stdout)
+
+    def test_avoid_drops_whole_model_families_on_every_harness(self):
+        self.write_groups()
+        self.routes.write_text('[route.chat]\ngroup = "premium"\n')
+        reply, _ = self.run_helper({}, "route", "--avoid=codex,claude", "chat")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual([line.split()[:2] for line in reply.stdout.splitlines()], [["antigravity", "neon@latest"]])
+        reply, _ = self.run_helper({}, "route", "--avoid", "gemini,claude,gpt", "chat")
+        self.assertNotEqual(reply.returncode, 0)
+        self.assertIn("leaves no rung", reply.stderr)
 
     def balanced_order(self, route, usage):
         reply, _ = self.run_helper({}, "route", route, usage=usage)
@@ -492,6 +567,42 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual(self.balanced_order("lead", [pool("codex", 5), pool("claude", 90)])[0], "codex")
         self.assertEqual(self.balanced_order("pm", [pool("antigravity", 5), pool("claude", 90)])[0], "antigravity")
 
+    def test_a_balanced_group_uses_the_pool_that_resets_soonest_first(self):
+        self.write_groups(balance=3)
+        self.routes.write_text('[route.chat]\ngroup = "daily"\n')
+
+        def pool(agent, left, reset):
+            return {"agent": agent, "status": "ok", "windows": [
+                {"remaining_percent": left, "window_minutes": 10080, "reset_display": reset}]}
+
+        # Over 10% left, the soonest reset wins even with less left; at 10% or under it waits.
+        self.assertEqual(self.balanced_order("chat", [pool("antigravity", 90, "in 6d"), pool("claude", 30, "in 1d"),
+                                                      pool("codex", 50, "in 3d")]), ["claude", "codex", "antigravity"])
+        self.assertEqual(self.balanced_order("chat", [pool("antigravity", 90, "in 6d"), pool("claude", 9, "in 1d"),
+                                                      pool("codex", 50, "in 3d")])[:2], ["codex", "antigravity"])
+        # A reset nobody can read goes after the known ones, then most left.
+        self.assertEqual(self.balanced_order("chat", [pool("antigravity", 90, "not exposed"), pool("claude", 40, "not exposed"),
+                                                      pool("codex", 30, "in 5d")]), ["codex", "antigravity", "claude"])
+
+    def test_a_first_rung_stays_ahead_of_balanced_peers_until_it_expires(self):
+        groups = Path(self.temp.name) / "groups.toml"
+        def write(until):
+            groups.write_text(
+                "[group.daily]\nbalance = 2\nrungs = [\n"
+                f'  {{ provider = "grok", model = "claude-opus-5-5", effort = "high", first = true, until = "{until}" }},\n'
+                '  { provider = "antigravity", model = "neon@latest", effort = "medium" },\n'
+                '  { provider = "codex", model = "sol@latest", effort = "high" },\n'
+                "]\n")
+        os.environ["JAMSESSION_GROUPS"] = str(groups)
+        self.addCleanup(os.environ.__setitem__, "JAMSESSION_GROUPS", str(TIERS_GROUPS))
+        self.routes.write_text('[route.chat]\ngroup = "daily"\n')
+        usage = [{"agent": "antigravity", "status": "ok", "windows": [{"remaining_percent": 30}]},
+                 {"agent": "codex", "status": "ok", "windows": [{"remaining_percent": 90}]}]
+        write("2099-01-01T00:00:00Z")
+        self.assertEqual(self.balanced_order("chat", usage), ["grok", "codex", "antigravity"])
+        write("2000-01-01T00:00:00Z")
+        self.assertEqual(self.balanced_order("chat", usage), ["codex", "antigravity"])
+
     def test_a_balanced_claude_rung_moves_only_its_first_account(self):
         self.write_groups(balance=2)
         (Path(self.temp.name) / "no-accounts.toml").write_text("[claude.personal]\n[claude.work]\n")
@@ -524,6 +635,11 @@ class FailoverRunTests(unittest.TestCase):
         reply, calls = self.run_helper({}, "run", "--route", "lead", "lead-1", "edit", "more", usage=claude_low)
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(calls[-1][1:3], ["claude", "lead-1"])
+        # Under the usage floor, a resume still stays with its pool rather than lose the conversation.
+        nearly_out = [{"agent": "antigravity", "status": "ok", "windows": [{"remaining_percent": 95}]},
+                      {"agent": "claude", "status": "ok", "windows": [{"remaining_percent": 3}]}]
+        reply, calls = self.run_helper({}, "run", "--route", "lead", "lead-1", "edit", "more", usage=nearly_out)
+        self.assertEqual(calls[-1][1:3], ["claude", "lead-1"], reply.stderr)
         # A session no route run started is not balanced: it resumes on the group's first rung, as before.
         reply, calls = self.run_helper({}, "run", "--route", "lead", "other-1", "edit", "more", usage=neon_low)
         self.assertEqual(reply.returncode, 0, reply.stderr)
@@ -735,7 +851,7 @@ class FailoverRunTests(unittest.TestCase):
                 JAMSESSION_GROK_BIN=str(fake_grok),
                 JAMSESSION_CODEX_BIN=str(root / "no-codex"),
                 JAMSESSION_USAGE_TIMEOUT="5",
-                JAMSESSION_TIERS=str(ROOT / "tiers.toml"),
+                JAMSESSION_MODELS=str(ROOT / "models.toml"),
                 JAMSESSION_ROUTES=str(self.routes),
                 JAMSESSION_ADAPTER_DIR=str(self.adapters),
                 JAMSESSION_LATEST_CACHE=str(root / "latest.json"),
