@@ -146,7 +146,11 @@ jamsession run copilot:local <session-id> <model-id> default edit "Explain its e
       "maxContextWindowTokens": 65536,
       "maxPromptTokens": 49152,
       "maxOutputTokens": 16384,
-      "capabilities": { "supports": { "toolCalls": true, "streaming": true } }
+      "capabilities": { "supports": { "toolCalls": true, "streaming": true } },
+      "systemMessage": {
+        "mode": "customize",
+        "sections": { "runtime_instructions": { "action": "remove" } }
+      }
     }
   ]
 }
@@ -155,6 +159,8 @@ jamsession run copilot:local <session-id> <model-id> default edit "Explain its e
 For an authenticated endpoint, export `COPILOT_PROVIDER_API_KEY` before launching Jam Session, or replace `apiKeyCommand` with a command that prints the credential. Omit that field for an unauthenticated endpoint. The capability flags describe features the model and server already support. See the [Copilot registry reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference).
 
 Set the three limits to match your deployment. This example splits a 65,536-token context window into 49,152 input tokens and 16,384 output tokens. A reasoning model may need a larger output allowance and a correspondingly smaller prompt budget. These settings apply to Copilot requests. A client calling the gateway directly supplies its own output limit.
+
+The `systemMessage` entry keeps the prompt cache warm. Copilot CLI writes a per-session folder path into its system prompt, so without it every new session starts with a different prompt and the server reads all of it again. Removing the `runtime_instructions` section makes the prompt identical across sessions. A new session on a model that is already loaded then starts in about a second instead of tens of seconds. The model no longer sees Copilot's notes about its session folder, such as plan and checkpoint files. This helps only if your server caches prompt prefixes, as llama.cpp does by default.
 
 Here `copilot:local` selects the Jam Session account. The separate argument `local/coder` selects the registry provider named `local` and its model ID `coder`.
 
