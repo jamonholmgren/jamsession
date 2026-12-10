@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -415,6 +416,133 @@ class GrokQuotaTests(unittest.TestCase):
                 patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "grok", str(fake_bin), "5"]),
             ):
                 self.assertEqual(reader.main(), 3)
+
+
+class ClaudeModelsTests(unittest.TestCase):
+    PROMPT = r"""
+sys.stdout.write('\x1b[2J\x1b[H❯ Try "edit <filepath> to..."\r\n⏸ plan mode on\r\n')
+sys.stdout.flush()
+"""
+    MODEL_MENU = r"""
+buf = b''
+while b'\r' not in buf:
+    chunk = os.read(fd, 64)
+    if not chunk:
+        break
+    buf += chunk
+open(log, 'ab').write(buf)
+if b'/model' in buf:
+    sys.stdout.write('\x1b[2J\x1b[H Select model\r\n'
+                     ' ❯ 1. Default (recommended) ✔  Opus for complex work\r\n'
+                     '   2. Sonnet                   Sonnet for daily tasks\r\n'
+                     ' Enter to set as default\r\n')
+    sys.stdout.flush()
+time.sleep(30)
+"""
+
+    def run_fake(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "fake-claude"
+            log = Path(tmp) / "keys"
+            fake_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys, time, tty\n"
+                f"log = {str(log)!r}\n"
+                "fd = sys.stdin.fileno()\n"
+                "tty.setraw(fd)\n" + body
+            )
+            fake_bin.chmod(0o755)
+            out, err = io.StringIO(), io.StringIO()
+            started = time.monotonic()
+            with (
+                patch.object(reader.sys, "argv", ["jamsession_tui_usage.py", "claude-models", str(fake_bin), "20"]),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                status = reader.main()
+            keys = log.read_bytes() if log.exists() else b""
+            return status, out.getvalue(), err.getvalue(), keys, time.monotonic() - started
+
+    def test_prompt_without_trust_dialog_sends_model(self):
+        status, out, _, keys, _ = self.run_fake(self.PROMPT + self.MODEL_MENU)
+        self.assertEqual(status, 0)
+        self.assertEqual(out.strip(), "default - Opus for complex work\nsonnet - Sonnet for daily tasks")
+        self.assertEqual(keys, b"/model\r")
+
+    def test_trust_dialog_is_accepted_before_model(self):
+        trust = r"""
+sys.stdout.write('\x1b[2J\x1b[HDo you trust the files in this folder?\r\n'
+                 ' ❯ 1. No, exit\r\n   2. Yes, I trust this folder\r\n')
+sys.stdout.flush()
+answer = b''
+while b'\r' not in answer:
+    answer += os.read(fd, 16)
+open(log, 'ab').write(answer)
+if answer != b'\x1b[B\r':
+    raise SystemExit(1)
+"""
+        status, out, _, keys, _ = self.run_fake(trust + self.PROMPT + self.MODEL_MENU)
+        self.assertEqual(status, 0)
+        self.assertIn("sonnet - Sonnet for daily tasks", out)
+        self.assertEqual(keys, b"\x1b[B\r/model\r")
+
+    def test_onboarding_theme_picker_fails_fast_with_fix(self):
+        picker = r"""
+sys.stdout.write("\x1b[2J\x1b[HLet's get started.\r\n"
+                 'Choose the text style that looks best with your terminal\r\n ❯ 1. Dark mode ✔\r\n')
+sys.stdout.flush()
+time.sleep(30)
+"""
+        status, out, err, keys, elapsed = self.run_fake(picker)
+        self.assertEqual(status, 1)
+        self.assertEqual(out, "")
+        self.assertIn("first-run setup", err)
+        self.assertEqual(keys, b"")
+        self.assertLess(elapsed, 5)
+
+
+class ScreenTests(unittest.TestCase):
+    def test_kitty_keyboard_and_parameterized_s_do_not_touch_saved_cursor(self):
+        screen = reader.Screen()
+        screen.feed("\x1b[3;5Hsaved\x1b[s\x1b[10;1H")
+        screen.feed("\x1b[?u\x1b[>5u\x1b[<u")
+        self.assertEqual((screen.row, screen.column), (9, 0))
+        screen.feed("\x1b[1;40s")
+        screen.feed("\x1b[u")
+        self.assertEqual((screen.row, screen.column), (2, 9))
+        screen.feed("X")
+        self.assertIn("savedX", screen.text())
+
+
+class ClaudeModelPickerTests(unittest.TestCase):
+    def picker(self, footer):
+        screen = reader.Screen()
+        lines = [
+            "Select model",
+            "",
+            "\u276f 1. Default (recommended)  Opus 5.5 \u00b7 Most capable for complex work",
+            "  2. Opus 5.5  Most capable for complex work",
+            "  3. Sonnet 5.5  Best for everyday tasks",
+            "",
+            footer,
+        ]
+        screen.feed("\r\n".join(lines))
+        return screen
+
+    def test_current_footer_is_parsed(self):
+        screen = self.picker("\u2191/\u2193 to navigate \u00b7 s to use this session only \u00b7 enter to save \u00b7 esc to cancel")
+        self.assertEqual(
+            reader.visible_claude_models(screen),
+            "default - Opus 5.5 \u00b7 Most capable for complex work\n"
+            "opus 5.5 - Most capable for complex work\n"
+            "sonnet 5.5 - Best for everyday tasks",
+        )
+
+    def test_legacy_footer_is_parsed(self):
+        self.assertIsNotNone(reader.visible_claude_models(self.picker("Enter to set as default")))
+
+    def test_missing_footer_is_not_parsed(self):
+        self.assertIsNone(reader.visible_claude_models(self.picker("esc to cancel")))
 
 
 class ProcessCleanupTests(unittest.TestCase):
