@@ -35,6 +35,11 @@ class AntigravityQuotaTests(unittest.TestCase):
         for percent in ('101%', '-1%', 'nan%', 'unknown'):
             self.assertIsNone(reader.antigravity_usage_text(f'Gemini Models\tWeekly Limit Remaining\t{percent}\t2026-10-20T06:59:20Z'))
 
+    def test_muse_cli_usage_becomes_window_lines(self):
+        text = "Tier: Muse Code High Usage\nWindow: 3% used, resets in 4h 58m\nWeekly: 97% used, resets in 3d 22h\n"
+        self.assertEqual(reader.muse_cli_usage_text(text), "Subscription window\n3% used\nResets: in 4h 58m\nSubscription weekly\n97% used\nResets: in 3d 22h")
+        self.assertIsNone(reader.muse_cli_usage_text("Not signed in\n"))
+
     def test_session_tokens_are_not_quota(self):
         self.assertIsNone(reader.antigravity_usage_text('Total tokens: 12345'))
 

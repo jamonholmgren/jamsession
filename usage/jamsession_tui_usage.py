@@ -311,6 +311,19 @@ def muse_usage_text(usage: dict) -> str | None:
     return "\n".join(rows) if len(rows) > 1 else None
 
 
+MUSE_CLI_RE = re.compile(r"^(Window|Weekly):\s*([0-9]+(?:\.[0-9]+)?)% used, resets (in [0-9dhm ]+)$")
+
+
+def muse_cli_usage_text(text: str) -> str | None:
+    """`muse usage` prints one line per subscription window, e.g. "Weekly: 97% used, resets in 3d 22h"."""
+    rows = []
+    for line in text.splitlines():
+        match = MUSE_CLI_RE.match(line.strip())
+        if match:
+            rows.extend((f"Subscription {match.group(1).lower()}", f"{match.group(2)}% used", f"Resets: {match.group(3).strip()}"))
+    return "\n".join(rows) or None
+
+
 def muse_usage(binary: str, timeout: int) -> int:
     """Use the documented MSP read method, with no session or model turn."""
     with tempfile.TemporaryDirectory(prefix="jamsession-muse-usage-") as directory:
@@ -798,7 +811,15 @@ def main() -> int:
     if provider == "muse":
         started = time.monotonic()
         try:
-            status = muse_usage(binary, timeout)
+            cli = subprocess.run([binary, "usage"], capture_output=True, text=True, timeout=min(timeout, 30), check=False)
+            text = muse_cli_usage_text(cli.stdout) if cli.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            text = None
+        if text:
+            print(text)
+            return 0
+        try:
+            status = muse_usage(binary, timeout - (time.monotonic() - started))
         except (OSError, ValueError, TypeError, OverflowError, AttributeError):
             print("Muse usage could not be read through its CLI protocol", file=sys.stderr)
             return 1
