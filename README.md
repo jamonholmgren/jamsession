@@ -324,6 +324,19 @@ bash tests/test_jamsession.sh
 
 Uses fake providers, so no accounts or quota.
 
+### Run a local model
+
+Enable the `copilot.local` account in [accounts.toml.example](accounts.toml.example) in your Jam Session accounts file and set `COPILOT_PROVIDER_BASE_URL` to your server’s API base URL, including its API prefix (usually `/v1`). Keep your usual Copilot account first if it should remain the default. If the server requires authentication, supply `COPILOT_PROVIDER_API_KEY` for that account. A populated Copilot `providers.json` takes precedence over these environment settings. See [Copilot provider configuration](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference).
+
+Pass the exact model ID served by your endpoint. The model must support streaming and tool calls. The Copilot adapter supports `edit`, which allows unattended workspace changes. Resume by passing the session ID printed by the first command. See [Copilot CLI model requirements](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli).
+
+```sh
+jamsession run copilot:local new <model-id> default edit "Summarize the project"
+jamsession run copilot:local <session-id> <model-id> default edit "Explain its entry point"
+```
+
+For a catalog with per-model token limits, set `COPILOT_PROVIDERS_CONFIG` in the account’s `env` map to the path of your Copilot provider registry. Select a registered model as `<provider-name>/<model-id>`. For example, a registry provider named `local` with a model named `coder` uses `jamsession run copilot:local new local/coder default edit "Summarize the project"`.
+
 ## License
 
 [MIT licensed](https://opensource.org/license/mit).
