@@ -89,6 +89,34 @@ session_size() {
   jamsession_session_size "$([ -z "$path" ] || jamsession_json_number "$(cat "$path")" contextTokensUsed)"
 }
 
+# Plain and json output join every message, so narration between tool calls
+# lands in front of the answer. Like Claude's result, the reply is the last text
+# between tool calls; a line that is not stream JSON passes through unchanged.
+final_reply() {
+  if ! command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    cat "$1"
+    return
+  fi
+  "${JAMSESSION_PYTHON_BIN:-python3}" -c '
+import json, sys
+segments = [""]
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        event = json.loads(line)
+    except ValueError:
+        event = None
+    if not isinstance(event, dict):
+        segments[-1] += line
+    elif event.get("type") == "text":
+        segments[-1] += str(event.get("data") or "")
+    elif event.get("type") == "tool_call":
+        segments.append("")
+reply = next((text.strip() for text in reversed(segments) if text.strip()), "")
+if reply:
+    print(reply)
+' "$1"
+}
+
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
@@ -106,7 +134,7 @@ $JAMSESSION_PROMPT"
     printf 'refusal: limit: Grok usage balance exhausted (remembered; retried after an hour)\n' >&2
     exit "$JAMSESSION_REFUSAL_STATUS"
   fi
-  args=(-p "$JAMSESSION_PROMPT" --cwd "$JAMSESSION_CWD" --output-format plain --permission-mode bypassPermissions)
+  args=(-p "$JAMSESSION_PROMPT" --cwd "$JAMSESSION_CWD" --output-format streaming-json --permission-mode bypassPermissions)
   [ "$JAMSESSION_MODEL" = default ] || args+=(-m "$JAMSESSION_MODEL")
   case "$JAMSESSION_EFFORT" in
     default) ;;
@@ -127,12 +155,13 @@ $JAMSESSION_PROMPT"
   jamsession_session "$session_id"
   jamsession_make_temp_dir
   status=0
-  "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$JAMSESSION_TEMP_DIR/out" 2>"$JAMSESSION_TEMP_DIR/err" || status=$?
+  "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$JAMSESSION_TEMP_DIR/stream" 2>"$JAMSESSION_TEMP_DIR/err" || status=$?
+  final_reply "$JAMSESSION_TEMP_DIR/stream" >"$JAMSESSION_TEMP_DIR/out"
   cat "$JAMSESSION_TEMP_DIR/out"
   cat "$JAMSESSION_TEMP_DIR/err" >&2
-  status="$(jamsession_refusal_status "$status" "$JAMSESSION_TEMP_DIR/out" "$JAMSESSION_TEMP_DIR/err")"
+  status="$(jamsession_refusal_status "$status" "$JAMSESSION_TEMP_DIR/out" "$JAMSESSION_TEMP_DIR/err" "$JAMSESSION_TEMP_DIR/stream")"
   if [ "$status" -ne 0 ] && { grep -Eiq -- "$GROK_NO_CREDIT" "$JAMSESSION_TEMP_DIR/err" ||
-      tail -n 5 "$JAMSESSION_TEMP_DIR/out" | grep -Eiq -- "$GROK_NO_CREDIT"; }; then
+      tail -n 5 "$JAMSESSION_TEMP_DIR/stream" | grep -Eiq -- "$GROK_NO_CREDIT"; }; then
     mkdir -p "$(dirname "$GROK_NO_CREDIT_MARK")" && date +%s >"$GROK_NO_CREDIT_MARK"
     printf 'refusal: limit: Grok usage balance exhausted\n' >&2
     status="$JAMSESSION_REFUSAL_STATUS"

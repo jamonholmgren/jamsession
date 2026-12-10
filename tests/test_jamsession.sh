@@ -411,6 +411,12 @@ if [ -n "${FAKE_GROK_402:-}" ]; then
   printf '%s\n' 'Error: Internal error: {' '  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",' '  "http_status": 402' '}' >&2
   exit 1
 fi
+if [ -n "${FAKE_GROK_STREAM:-}" ]; then
+  printf '%s\n' '{"type":"text","data":"Checking the "}' '{"type":"text","data":"claim."}' \
+    '{"type":"tool_call","toolName":"run_terminal_command"}' '{"type":"text","data":"FINAL "}' \
+    '{"type":"text","data":"ANSWER"}' '{"type":"tool_call","toolName":"todo_write"}' '{"type":"end","stopReason":"end_turn"}'
+  exit 0
+fi
 printf '%s\n' GROK_RESULT
 exit "${FAKE_EXIT:-0}"
 EOF
@@ -1260,6 +1266,10 @@ check "a rejected Grok run never invokes the provider CLI" test ! -e "$LOG"
 run_command env FAKE_LOG="$LOG" JAMSESSION_GROK_BIN="$FAKE_BIN/grok" \
   "$ROOT/adapters/jamsession_grok" run new default high edit prompt
 check "Grok passes a supported effort natively" contains "$LOG" "--reasoning-effort high"
+
+run_command env FAKE_LOG="$LOG" FAKE_GROK_STREAM=1 JAMSESSION_GROK_BIN="$FAKE_BIN/grok" \
+  "$ROOT/adapters/jamsession_grok" run new default high edit prompt
+check "Grok returns only its last reply, not the narration between tool calls" equals "$stdout_file" "FINAL ANSWER"
 
 run_command env FAKE_LOG="$LOG" JAMSESSION_GROK_BIN="$FAKE_BIN/grok" \
   "$ROOT/adapters/jamsession_grok" list 7
