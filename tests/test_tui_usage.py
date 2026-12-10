@@ -544,6 +544,7 @@ class ClaudeModelPickerTests(unittest.TestCase):
 
     def test_legacy_footer_is_parsed(self):
         self.assertIsNotNone(reader.visible_claude_models(self.picker("Enter to set as default")))
+        self.assertIsNotNone(reader.visible_claude_models(self.picker("s to use this session only \u00b7 Enter to save \u00b7 Esc to cancel")))
 
     def test_missing_footer_is_not_parsed(self):
         self.assertIsNone(reader.visible_claude_models(self.picker("esc to cancel")))

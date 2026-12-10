@@ -271,7 +271,7 @@ def visible_claude_models(screen: Screen) -> str | None:
             label = re.sub(r"\s*(?:\([^)]*\)|✔).*", "", parts[0]).strip().lower()
             description = parts[1] if len(parts) == 2 else parts[0]
             choices.append(f"{label} - {description}")
-    footer = "Enter to set as default" in text or "enter to save" in text
+    footer = re.search(r"enter to (?:set as default|save)", text, re.IGNORECASE)  # the wording's case varies by release
     return "\n".join(choices) if len(choices) >= 2 and footer else None
 
 
