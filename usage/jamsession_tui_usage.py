@@ -127,9 +127,9 @@ class Screen:
             self._erase_line(first)
         elif final == "S":
             self._scroll(amount)
-        elif final == "s":
+        elif final == "s" and not parameters:
             self.saved_row, self.saved_column = self.row, self.column
-        elif final == "u":
+        elif final == "u" and not parameters:
             self.row, self.column = self.saved_row, self.saved_column
 
     def feed(self, text: str) -> None:
@@ -266,7 +266,8 @@ def visible_claude_models(screen: Screen) -> str | None:
             label = re.sub(r"\s*(?:\([^)]*\)|✔).*", "", parts[0]).strip().lower()
             description = parts[1] if len(parts) == 2 else parts[0]
             choices.append(f"{label} - {description}")
-    return "\n".join(choices) if len(choices) >= 2 and "Enter to set as default" in text else None
+    footer = "Enter to set as default" in text or "enter to save" in text
+    return "\n".join(choices) if len(choices) >= 2 and footer else None
 
 
 def command(provider: str, binary: str, directory: str) -> tuple[list[str], dict[str, str]]:

@@ -417,6 +417,50 @@ class GrokQuotaTests(unittest.TestCase):
                 self.assertEqual(reader.main(), 3)
 
 
+class ScreenTests(unittest.TestCase):
+    def test_kitty_keyboard_and_parameterized_s_do_not_touch_saved_cursor(self):
+        screen = reader.Screen()
+        screen.feed("\x1b[3;5Hsaved\x1b[s\x1b[10;1H")
+        screen.feed("\x1b[?u\x1b[>5u\x1b[<u")
+        self.assertEqual((screen.row, screen.column), (9, 0))
+        screen.feed("\x1b[1;40s")
+        screen.feed("\x1b[u")
+        self.assertEqual((screen.row, screen.column), (2, 9))
+        screen.feed("X")
+        self.assertIn("savedX", screen.text())
+
+
+class ClaudeModelPickerTests(unittest.TestCase):
+    def picker(self, footer):
+        screen = reader.Screen()
+        lines = [
+            "Select model",
+            "",
+            "\u276f 1. Default (recommended)  Opus 5.5 \u00b7 Most capable for complex work",
+            "  2. Opus 5.5  Most capable for complex work",
+            "  3. Sonnet 5.5  Best for everyday tasks",
+            "",
+            footer,
+        ]
+        screen.feed("\r\n".join(lines))
+        return screen
+
+    def test_current_footer_is_parsed(self):
+        screen = self.picker("\u2191/\u2193 to navigate \u00b7 s to use this session only \u00b7 enter to save \u00b7 esc to cancel")
+        self.assertEqual(
+            reader.visible_claude_models(screen),
+            "default - Opus 5.5 \u00b7 Most capable for complex work\n"
+            "opus 5.5 - Most capable for complex work\n"
+            "sonnet 5.5 - Best for everyday tasks",
+        )
+
+    def test_legacy_footer_is_parsed(self):
+        self.assertIsNotNone(reader.visible_claude_models(self.picker("Enter to set as default")))
+
+    def test_missing_footer_is_not_parsed(self):
+        self.assertIsNone(reader.visible_claude_models(self.picker("esc to cancel")))
+
+
 class ProcessCleanupTests(unittest.TestCase):
     def test_already_exited_process_is_not_signalled(self):
         process = Mock()
