@@ -24,8 +24,8 @@ rungs = [
 [group.daily]
 balance = 3  # a new run starts on whichever resets soonest with over 10% left
 rungs = [
-  # Jamon 2026-12-07: spend the Cursor team credits (they expire Dec 16) on Opus first.
-  { provider = "grok:ir", model = "claude-opus-5-5", effort = "high", first = true, until = "2026-12-16T00:00:00Z" },
+  # Jamon 2026-12-07: spend the Cursor team credits on Opus first; they expire Dec 16 3:59pm PT, and on-demand is capped at $2,000.
+  { provider = "grok:ir", model = "claude-opus-5-5", effort = "high", first = true, until = "2026-12-16T23:59:00Z" },
   { provider = "antigravity", model = "neon@latest", effort = "medium" },
   { provider = "claude", model = "opus@latest", effort = "medium" },
   { provider = "codex", model = "sol@latest", effort = "high" },
