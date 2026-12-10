@@ -115,6 +115,59 @@ env = { CLAUDE_CONFIG_DIR = "~/.claude-api" }
 keychain_env = { ANTHROPIC_API_KEY = "jamsession-claude-api" }
 ```
 
+### Run a local model
+
+Enable `[copilot.local]` in your Jam Session accounts file and choose one of the two `env` lines in [accounts.toml.example](accounts.toml.example). Keep your usual Copilot account first if it should remain the default. The endpoint and model must support streaming and tool calls. The Copilot adapter requires `edit`, which allows unattended workspace changes. See [Copilot CLI model requirements](https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli).
+
+**Direct endpoint.** Set `COPILOT_PROVIDER_BASE_URL` to the API base URL, including its prefix (usually `/v1`). Supply `COPILOT_PROVIDER_API_KEY` if the server requires authentication. Pass the exact model ID served by the endpoint. To resume, use the session ID printed by the first command.
+
+```sh
+jamsession run copilot:local new <model-id> default edit "Summarize the project"
+jamsession run copilot:local <session-id> <model-id> default edit "Explain its entry point"
+```
+
+**Model registry.** Choose `COPILOT_PROVIDERS_CONFIG` to configure credentials and token budgets per deployment. A populated registry takes precedence over the direct endpoint settings. Save the following example as `~/.agents/jamsession/copilot-local.json` and replace the URL and model ID with those served by your endpoint.
+
+```json
+{
+  "providers": [
+    {
+      "name": "local",
+      "type": "openai",
+      "wireApi": "completions",
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "apiKeyCommand": "printenv COPILOT_PROVIDER_API_KEY"
+    }
+  ],
+  "models": [
+    {
+      "provider": "local",
+      "id": "coder",
+      "maxContextWindowTokens": 65536,
+      "maxPromptTokens": 49152,
+      "maxOutputTokens": 16384,
+      "capabilities": { "supports": { "toolCalls": true, "streaming": true } },
+      "systemMessage": {
+        "mode": "customize",
+        "sections": { "runtime_instructions": { "action": "remove" } }
+      }
+    }
+  ]
+}
+```
+
+For an authenticated endpoint, export `COPILOT_PROVIDER_API_KEY` before launching Jam Session, or replace `apiKeyCommand` with a command that prints the credential. Omit that field for an unauthenticated endpoint. The capability flags describe features the model and server already support. See the [Copilot registry reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference).
+
+Set the three limits to match your deployment. This example splits a 65,536-token context window into 49,152 input tokens and 16,384 output tokens. A reasoning model may need a larger output allowance and a correspondingly smaller prompt budget. These settings apply to Copilot requests. A client calling the gateway directly supplies its own output limit.
+
+The `systemMessage` entry keeps the prompt cache warm. Copilot CLI writes a per-session folder path into its system prompt, so without it every new session starts with a different prompt and the server reads all of it again. Removing the `runtime_instructions` section makes the prompt identical across sessions. A new session on a model that is already loaded then starts in about a second instead of tens of seconds. The model no longer sees Copilot's notes about its session folder, such as plan and checkpoint files. This helps only if your server caches prompt prefixes, as llama.cpp does by default.
+
+Here `copilot:local` selects the Jam Session account. The separate argument `local/coder` selects the registry provider named `local` and its model ID `coder`.
+
+```sh
+jamsession run copilot:local new local/coder default edit "Summarize the project"
+```
+
 ### Continue from a worksheet instead of compacting
 
 ```sh
