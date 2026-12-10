@@ -76,6 +76,11 @@ via = [
   { harness = "codex", id = "luna@latest" },
 ]
 
+[model."mai-code-2"]  # Microsoft AI's coding model, through Copilot
+via = [
+  { harness = "copilot", id = "mai-code-2" },
+]
+
 [model.fusion]  # Copilot Fusion: Copilot picks the model; effort picks the profile (see adapters/jamsession_copilot)
 via = [
   { harness = "copilot", id = "fusion" },

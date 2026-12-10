@@ -38,6 +38,8 @@ rungs = [
   { provider = "claude", model = "sonnet@latest", effort = "high" },
   { provider = "codex", model = "terra@latest", effort = "high" },
   { provider = "grok", model = "grok@latest", effort = "high" },
+  # Microsoft claims Opus/Sol level; Jamon 2026-12-09 rates it Terra/Sonnet until it proves itself.
+  { provider = "copilot", model = "mai-code-2", effort = "high" },
 ]
 
 [group.cheap]
