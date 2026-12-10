@@ -25,8 +25,10 @@
 # Keep hosted Copilot as the default when adding a local endpoint.
 # [copilot.hosted]
 #
+# Choose exactly one env line for this account.
 # [copilot.local]
 # env = { COPILOT_PROVIDER_BASE_URL = "http://127.0.0.1:8000/v1", COPILOT_PROVIDER_TYPE = "openai" }
+# env = { COPILOT_PROVIDERS_CONFIG = "~/.agents/jamsession/copilot-local.json" }
 #
 # # Pinned to 1.0.92 until Jamon unifies at the end of his billing period.
 # [grok.heavy]
