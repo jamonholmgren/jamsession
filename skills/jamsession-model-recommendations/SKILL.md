@@ -30,8 +30,9 @@ weekly window.
 Premium, daily and efficient start new work on the rung with over 10% left
 whose window resets soonest, then the most left; cheap starts on free SWE-2.1.
 A resume stays on the pool that started it. Every route is a tier; name a
-model only when a human does. Neon is Antigravity's `gemini-4-neon`; Antigravity has
-no `read` mode, so a read run gets the no-writes line. Cursor is not used.
+model only when a human does. Neon is Antigravity's `gemini-4-neon`; its
+`read` mode warns and uses a no-edits instruction, not a write guarantee.
+Cursor is not used.
 
 ## Work
 

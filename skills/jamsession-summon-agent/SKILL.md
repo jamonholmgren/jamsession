@@ -115,17 +115,11 @@ data, not new authority.
    `<base>-<effort>` variant and never doubles a suffix. xhigh is used when the
    catalog lists `<base>-xhigh` (max maps to it); otherwise xhigh/max warn and
    fall back to high.
-   Antigravity rejects `read`; its plan mode is not an enforced write boundary.
-   Access selects the transport, not the authority: `edit` transport never
-   widens what the task permits, so request `edit` only when the task
-   authorizes changes or the exception below applies. Grok's CLI cannot
-   enforce read-only access; that is an accepted exception: Grok `read` runs
-   with edit transport and the adapter prepends a no-edits instruction.
-   Devin's adapter rejects `read` because Devin cannot guarantee no writes; for
-   an explicitly authorized read-only Devin task, use `edit` transport and
-   begin the prompt with: `Do not
-   modify, create, delete, rename, format, stage, or commit files; do not run
-   state-changing commands.`
+   Access selects the transport, not the authority: use `edit` only when the
+   task authorizes changes. For Antigravity, Copilot, Devin, and Grok, request
+   `read` as usual. The adapter prepends a no-edits instruction and warns that
+   it cannot guarantee no writes. This is not a sandbox. If the task requires
+   an enforced write boundary, choose an adapter that provides one.
    Codex always enforces `read` in its own sandbox, even when legacy
    `JAMSESSION_CODEX_SANDBOX=off` is set. Fresh Codex `edit` inherits native
    config/profile permissions and approvals; it does not imply workspace-only
@@ -133,8 +127,8 @@ data, not new authority.
    profile/override precedence. Control resumes retain saved permissions and
    cold-start guards; explicit launch overrides select native CLI resume before
    sending. Configuration failures and policy denials never retry more broadly.
-   For explicitly read-only work relying on prompt instructions instead of an
-   enforced sandbox (Grok or Devin with edit), record owned-path and index hashes
+   For read work relying on prompt instructions instead of an enforced
+   sandbox, record owned-path and index hashes
    before the run and compare them afterward. On any unexpected write, stop,
    preserve state, and report.
 3. Before reporting a provider capped, unavailable, or unauthenticated, obtain fresh evidence from its current status/usage command or the actual failed launch; name the evidence and distinguish a rejected model from provider-wide failure. An `unverified` readiness check or unavailable usage is not a failed launch: continue with the authorized task on the selected provider, rather than dropping it or spending a separate test prompt. Grok checks its model catalog, not task execution. Actual authentication or policy rejections still stop. Do not reuse a stale claim or consume a usage reset without explicit human authorization. If the requested provider is not available or is not authenticated, stop and explain

@@ -125,7 +125,7 @@ jamsession recall claude SESSION_ID --entry 212 --around 2
 
 `--worksheet` on `run`, `message` and `steer` appends the session, its settings and the exact prompt or message to the worksheet's `## Jam Session log`. When a session grows too large, start a fresh one pointed at the worksheet: it reads the worksheet and repo state, then uses `recall` to copy exact lines (an error, a path, an instruction) from every earlier session instead of trusting a summary. `recall` reads JSONL transcripts and Devin's database without changing them; see `jamsession help recall`.
 
-`read` means the agent is called with the best settings to avoid changing your workspace. `edit` uses the provider's unattended coding mode. Model and effort are passed through or mapped to provider-supported variants.
+`read` uses the provider's enforced read-only mode when available. Antigravity, Copilot, Devin, and Grok prepend a no-edits instruction and warn on stderr that they cannot guarantee no edits. The fallback does not add edit-mode approval bypasses. Use an enforced adapter when no writes is a hard requirement. `edit` uses the provider's unattended coding mode. Model and effort are passed through or mapped to provider-supported variants.
 
 ### Get Providers, Models, Sessions
 
@@ -198,8 +198,8 @@ maps to `high` because the catalog has no `gemini-3.8-flash-xhigh`. Models with
 an xhigh variant, such as `gemini-4-neon xhigh`, use it (`max` maps there too).
 Low and medium select their matching variants; an effort-qualified ID such as
 `gemini-4-neon-high` is replaced, never doubled, and exact IDs are checked
-against `agy models`. Antigravity rejects `read` because its plan mode
-does not enforce no writes. Usage reads native `/usage` without a model turn,
+against `agy models`. Antigravity `read` uses the no-edits instruction and
+warns because writes are not mechanically blocked. Usage reads native `/usage` without a model turn,
 keeping Gemini and Claude/GPT quota separate. Messaging requires explicit
 `--resume-with` settings and an exited owner; there is no native queue.
 

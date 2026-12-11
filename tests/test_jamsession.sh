@@ -1254,7 +1254,8 @@ check "stdin prompt is neither word-split nor glob-expanded" equals "$LOG.count"
 run_command env FAKE_LOG="$LOG" JAMSESSION_GROK_BIN="$FAKE_BIN/grok" \
   "$ROOT/adapters/jamsession_grok" run new default high read prompt
 check "Grok runs read access with a no-edits instruction" contains "$LOG" "Do not modify, create, delete"
-check "Grok notes its read-only exception" contains "$stderr_file" "no enforced read-only mode"
+check "Grok warns no edits cannot be guaranteed" contains "$stderr_file" "Grok cannot guarantee no edits; the agent has been instructed not to make edits"
+check "Grok read does not use bypassPermissions" contains "$LOG" "--permission-mode dontAsk"
 
 rm -f "$LOG"
 run_command env FAKE_LOG="$LOG" JAMSESSION_GROK_BIN="$FAKE_BIN/grok" \
@@ -1277,7 +1278,10 @@ check "Grok uses its native session list" contains "$stdout_file" GROK_SESSIONS
 
 run_command env FAKE_LOG="$LOG" JAMSESSION_COPILOT_BIN="$FAKE_BIN/copilot" \
   "$ROOT/adapters/jamsession_copilot" run new auto default read prompt
-check "Copilot rejects unverified read access" test "$status" -eq 2
+check "Copilot accepts prompt-only read" test "$status" -eq 0
+check "Copilot passes the no-edits instruction" contains "$LOG" "Do not modify, create, delete"
+check "Copilot warns no edits cannot be guaranteed" contains "$stderr_file" "Copilot cannot guarantee no edits; the agent has been instructed not to make edits"
+check "Copilot read does not add allow-all-tools" sh -c "! grep -Fq -- '--allow-all-tools' '$LOG'"
 
 rm -f "$LOG"
 run_command env FAKE_LOG="$LOG" JAMSESSION_COPILOT_BIN="$FAKE_BIN/copilot" \
@@ -1340,8 +1344,15 @@ rm -f "$LOG"
 run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
   JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
   "$ROOT/adapters/jamsession_devin" run new grok-4.6 high read prompt
-check "Devin rejects unenforceable read access" test "$status" -eq 2
-check "rejected Devin read creates no session" test ! -e "$LOG"
+check "Devin accepts prompt-only read" test "$status" -eq 0
+check "Devin passes the no-edits instruction" contains "$LOG" "Do not modify, create, delete"
+check "Devin warns no edits cannot be guaranteed" contains "$stderr_file" "Devin cannot guarantee no edits; the agent has been instructed not to make edits"
+check "Devin read uses normal permissions" contains "$LOG" "--permission-mode normal --respect-workspace-trust true"
+run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
+  JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
+  "$ROOT/adapters/jamsession_devin" run known-devin-session grok-4.6 high read 'review the patch'
+check "Devin read resume warns too" contains "$stderr_file" "Devin cannot guarantee no edits"
+check "Devin read resume preserves the request" contains "$LOG" "review the patch"
 
 run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
   JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
@@ -1621,8 +1632,10 @@ run_command env FAKE_LOG="$LOG" JAMSESSION_ANTIGRAVITY_BIN="$FAKE_BIN/agy" "$ROO
 check "Antigravity keeps an exact ID when its effort variant is missing" contains "$LOG" 'gpt-oss-120b-medium'
 rm -f "$LOG"
 run_command env FAKE_LOG="$LOG" JAMSESSION_ANTIGRAVITY_BIN="$FAKE_BIN/agy" "$ROOT/jamsession" run agy new gemini high read prompt
-check "Antigravity rejects unenforceable read-only access before launch" test "$status" -eq 2
-check "Antigravity read rejection performs no provider call" test ! -e "$LOG"
+check "Antigravity accepts prompt-only read" test "$status" -eq 0
+check "Antigravity passes the no-edits instruction" contains "$LOG" "Do not modify, create, delete"
+check "Antigravity warns no edits cannot be guaranteed" contains "$stderr_file" "Antigravity cannot guarantee no edits; the agent has been instructed not to make edits"
+check "Antigravity read does not skip permissions" sh -c "! grep -Fq -- '--dangerously-skip-permissions' '$LOG'"
 run_command env FAKE_LOG="$LOG" JAMSESSION_ANTIGRAVITY_BIN="$FAKE_BIN/agy" "$ROOT/jamsession" run agy new nonexistent high edit prompt
 check "Antigravity validates against the live model catalog" test "$status" -eq 2
 check "Antigravity rejected model prints available models" contains "$stderr_file" 'Available Antigravity models:'

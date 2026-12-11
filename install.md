@@ -124,12 +124,12 @@ notification on match or timeout. For your own live session, prefer foreground
 waiting or supported native messaging. See `jamsession help watch` for safe
 shell backgrounding and cancellation.
 
-Use `read` for work that must not modify the workspace. An adapter hard-errors
-when its provider cannot mechanically enforce that restriction. Provider-native
-session metadata and Jam Session temporary output may still be written outside
-the workspace. Use `edit` only when the task authorizes unattended changes.
-Devin currently supports `edit` but not guaranteed `read` access.
-Antigravity (`agy` or `gemini`) also rejects `read`. Run `jamsession models agy`
+Use `read` for inspection. Antigravity, Copilot, Devin, and Grok warn and
+prepend a no-edits instruction instead of enforcing a write boundary. If the
+workspace must not change, choose an adapter with enforced read-only access.
+Provider-native session metadata and Jam Session temporary output may still
+be written outside the workspace. Use `edit` only when the task authorizes
+unattended changes. For Antigravity (`agy` or `gemini`), run `jamsession models agy`
 for its live catalog; a base name such as `gemini-4-neon` selects the variant
 matching your effort. `xhigh` is used when the catalog lists a `-xhigh` variant
 (`max` maps to it); otherwise both fall back to `high` with a warning. Its native `/usage` reader is

@@ -1411,8 +1411,8 @@ starts new runs on whichever of its first N rungs has the most cached usage left
 `run <tier> <new|session> <read|edit> <prompt>` runs a tier (premium, daily,
 efficient, cheap: groups.toml `tiers`) in place of provider, model and effort;
 `jamsession tiers` lists them.
-A read run on
-Antigravity uses edit transport with a no-writes line first.
+Read mode uses enforced read-only access where available. Antigravity,
+Copilot, Devin, and Grok warn and use a no-edits instruction instead.
 EOF
       ;;
     inbox)
