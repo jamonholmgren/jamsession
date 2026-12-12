@@ -5,7 +5,7 @@ description: "Choose agent providers, models and effort using Jamon's recommenda
 
 # Jam Session Model Recommendations
 
-These recommendations are fresh as of December 6, 2026. If that date is more
+These recommendations are fresh as of December 11, 2026. If that date is more
 than two months old, warn that the recommendations could be stale.
 
 Pick a tier, not a model: `jamsession run <tier> <new|session> <read|edit>
@@ -41,7 +41,7 @@ Cursor is not used.
 | Interactive planning sessions | daily |
 | Difficult planning or diagnosis | premium, council ×2 |
 | Architecture | premium, council ×2 |
-| Performance optimization | premium |
+| Performance work | Astra 6.3 high leads; Neon xhigh and Fable medium check |
 | 3D design, planning, implementation | premium |
 | UI / UX design planning | premium |
 | Analysis, planning, ordinary diagnosis | daily |
@@ -51,6 +51,11 @@ Cursor is not used.
 | Contrarian review | efficient with `--avoid=<author's family>` |
 | Babysitting external agents | cheap |
 | Routine replies and questions | daily |
+
+Performance work names its models (Jamon, December 11, 2026): the lead does the
+primary analysis and orchestration (`jamsession run codex new gpt-6.3-astra high
+<read|edit> <prompt>`), and both checkers review its work
+(`antigravity ... neon@latest xhigh read`, `claude ... fable@latest medium read`).
 
 "Council ×N" means `jamsession-council-panel` with N revision rounds, its
 seats drawn from the tier. Cheap work assumes a good supplied plan: SWE-2.1 is
@@ -79,7 +84,7 @@ are grouped; use `jamsession models <provider>` for exact installed IDs.
 
 | Native agent | Known models and families |
 | --- | --- |
-| Codex / OpenAI | GPT-6.2 Astra (latest); GPT-6.1 Sol and Terra; GPT-6 Astra, Sol and Luna; GPT-5.6 Sol, Terra and Luna. Other harness catalogs retain GPT-5.5, GPT-5.4 and Mini, GPT-5.3 Codex, GPT-5.2, GPT-5.1 and GPT-4.1; these are legacy, not necessarily available in Codex. |
+| Codex / OpenAI | GPT-6.3 Astra (latest) and GPT-6.2 Astra; GPT-6.1 Sol and Terra; GPT-6 Astra, Sol and Luna; GPT-5.6 Sol, Terra and Luna. Other harness catalogs retain GPT-5.5, GPT-5.4 and Mini, GPT-5.3 Codex, GPT-5.2, GPT-5.1 and GPT-4.1; these are legacy, not necessarily available in Codex. |
 | Claude / Anthropic | Opus 5.5, 5, 4.8, 4.7, 4.6 and 4.5; Fable 5.2, 5.1 and 5; Sonnet 5.5, 5 and 4.6; Haiku 5.5 and 4.5. Some known families are omitted by the installed picker. |
 | Grok / xAI | Grok 4.7 (including build-fast), 4.6 and 4.5. |
 | Cursor | Composer 2.5 (including fast). Cursor also has access to other providers' models. |
