@@ -36,21 +36,24 @@ fi
 if [ -n "${JAMSESSION_GROUPS:-}" ]; then
   export JAMSESSION_GROUPS
 fi
+if [ -n "${JAMSESSION_STREAM:-}" ]; then
+  export JAMSESSION_STREAM
+fi
 export JAMSESSION_CODEX_BIN JAMSESSION_CLAUDE_BIN JAMSESSION_CURSOR_BIN \
   JAMSESSION_GROK_BIN JAMSESSION_COPILOT_BIN JAMSESSION_DEVIN_BIN JAMSESSION_MUSE_BIN \
   JAMSESSION_ANTIGRAVITY_BIN
-# A parent session's per-account binary override must never leak into child runs.
-unset JAMSESSION_ACCOUNT_BIN
+# A parent session's per-account binary or CLI stream override must never leak into child runs.
+unset JAMSESSION_ACCOUNT_BIN JAMSESSION_STREAM_CLI
 
 usage() {
   cat <<'EOF'
 jamsession — one small interface for coding-agent CLIs
 
 Usage:
-  jamsession run [--worksheet <path>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
-  jamsession run --failover [--allow-lower | --lowest-tier <tier>] [--min-usage <percent>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
-  jamsession run [--allow-lower | --lowest-tier <tier>] [--avoid=<family,...>] <tier> <new|session> <read|edit> <prompt>
-  jamsession run --route <name> <new|session> <read|edit> <prompt>
+  jamsession run [--stream] [--worksheet <path>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
+  jamsession run [--stream] --failover [--allow-lower | --lowest-tier <tier>] [--min-usage <percent>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
+  jamsession run [--stream] [--allow-lower | --lowest-tier <tier>] [--avoid=<family,...>] <tier> <new|session> <read|edit> <prompt>
+  jamsession run [--stream] --route <name> <new|session> <read|edit> <prompt>
   jamsession route <name> [--json]
   jamsession tiers [<provider> <model> <effort>] [--allow-lower] [--json]
   jamsession message [--worksheet <path>] <provider[:account]> <session> <text> [--resume-with <model> <effort> <read|edit>]
@@ -507,9 +510,9 @@ uninstall_command() {
 
 compact_usage() {
   cat >&2 <<'EOF'
-Usage: jamsession run [--worksheet <path>] [--failover [--allow-lower | --lowest-tier <tier>] [--min-usage <n>]] <provider> <new|session> <model> <effort> <read|edit> <prompt>
-       jamsession run [--worksheet <path>] <tier> <new|session> <read|edit> <prompt>
-       jamsession run [--worksheet <path>] --route <name> <new|session> <read|edit> <prompt>
+Usage: jamsession run [--stream] [--worksheet <path>] [--failover [--allow-lower | --lowest-tier <tier>] [--min-usage <n>]] <provider> <new|session> <model> <effort> <read|edit> <prompt>
+       jamsession run [--stream] [--worksheet <path>] <tier> <new|session> <read|edit> <prompt>
+       jamsession run [--stream] [--worksheet <path>] --route <name> <new|session> <read|edit> <prompt>
        jamsession route <name> [--json]
        jamsession tiers [<provider> <model> <effort>] [--allow-lower] [--json]
        jamsession <list|which|models|message|steer> <provider> [arguments]
@@ -1256,6 +1259,7 @@ discover without replacing existing values. Supported overrides:
   JAMSESSION_DEVIN_BIN=/path/to/devin
   JAMSESSION_MUSE_BIN=/path/to/muse
   JAMSESSION_ANTIGRAVITY_BIN=/path/to/agy
+  JAMSESSION_STREAM=1
 
 Custom adapters belong in: $JAMSESSION_ADAPTER_DIR
 
@@ -1351,7 +1355,7 @@ EOF
       ;;
     run)
       cat <<'EOF'
-Usage: jamsession run [--worksheet <path>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
+Usage: jamsession run [--stream] [--worksheet <path>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>
 
 Use `new` to create a session or pass an exact provider-native session ID to
 resume. Use `default` to let the provider choose its model or effort. A model
@@ -1413,6 +1417,13 @@ efficient, cheap: groups.toml `tiers`) in place of provider, model and effort;
 `jamsession tiers` lists them.
 Read mode uses enforced read-only access where available. Antigravity,
 Copilot, Devin, and Grok warn and use a no-edits instruction instead.
+`--stream` (or `JAMSESSION_STREAM=1`) streams plain assistant text to stdout as
+chunks arrive, omitting thinking blocks and tool traces
+where the harness exposes structured events; Devin passes raw output through.
+In failover mode, streaming still fails over when a refusal happens before any
+stdout bytes are emitted, and stops if a provider fails after output has already
+streamed.
+Cursor does not support streaming and warns before outputting at end of turn.
 EOF
       ;;
     inbox)
@@ -1730,9 +1741,11 @@ case "$command_name" in
     ;;
   run)
     WORKSHEET=""
+    STREAM=0
     failover_args=()
     while [ $# -gt 0 ]; do
       case "$1" in
+        --stream) STREAM=1; shift ;;
         --worksheet) worksheet_path "${2:-}"; shift 2 ;;
         --failover|--allow-lower|--avoid=*) failover_args+=("$1"); shift ;;
         --min-usage|--route|--lowest-tier|--avoid)
@@ -1741,12 +1754,16 @@ case "$command_name" in
         *) break ;;
       esac
     done
+    if [ "$STREAM" -eq 1 ]; then
+      export JAMSESSION_STREAM=1 JAMSESSION_STREAM_CLI=1
+    fi
     # Four arguments name a tier (groups.toml `tiers`) in place of provider, model and effort.
     if [ "${#failover_args[@]}" -gt 0 ] || [ $# -eq 4 ]; then
       [ -z "$WORKSHEET" ] || failover_args+=(--worksheet "$WORKSHEET")
+      [ "$STREAM" -eq 0 ] || failover_args+=(--stream)
       failover_exec run run ${failover_args[@]+"${failover_args[@]}"} "$@"
     fi
-    [ $# -eq 6 ] || die "run needs [--worksheet <path>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>"
+    [ $# -eq 6 ] || die "run needs [--stream] [--worksheet <path>] <provider[:account]> <new|session> <model> <effort> <read|edit> <prompt>"
     split_provider "$1"
     shift
     case "$4" in read|edit) ;; *) die "access must be read or edit" ;; esac

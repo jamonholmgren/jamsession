@@ -97,11 +97,130 @@ session_size() {
   jamsession_session_size "$((${input:-0} + ${output:-0}))"
 }
 
+stream_muse_output() {
+  local events_path="$1" reply_path="$2" sess_path="$3" err_path="$4" printed="${5:-0}"
+  "${JAMSESSION_PYTHON_BIN:-python3}" -u -c '
+import json, sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from _jamsession_stream import StreamEmitter
+
+def extract_content(val):
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        parts = []
+        for block in val:
+            if isinstance(block, dict) and block.get("type") in ("text", "output_text"):
+                t = block.get("text")
+                if isinstance(t, str):
+                    parts.append(t)
+        return "".join(parts)
+    return ""
+
+def main():
+    events_path, reply_path, sess_path, err_path = sys.argv[1:5]
+    printed = sys.argv[5] == "1"
+    session_id = ""
+    saw_delta = False
+
+    with open(events_path, "w", encoding="utf-8") as ev_f, \
+         open(reply_path, "w", encoding="utf-8") as rep_f, \
+         open(err_path, "w", encoding="utf-8") as err_f:
+        emitter = StreamEmitter(rep_f)
+
+        for line in sys.stdin:
+            ev_f.write(line)
+            ev_f.flush()
+            stripped = line.strip()
+            if not stripped.startswith("{"):
+                continue
+            try:
+                obj = json.loads(stripped)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if not session_id:
+                stream = obj.get("stream")
+                if isinstance(stream, dict) and stream.get("kind") == "session":
+                    sid = stream.get("id")
+                    if isinstance(sid, str) and sid:
+                        session_id = sid
+                        with open(sess_path, "w", encoding="utf-8") as sf:
+                            sf.write(session_id)
+                        if not printed:
+                            sys.stderr.write(f"session: {session_id}\n")
+                            sys.stderr.flush()
+                            printed = True
+            ptype = str(obj.get("payload_type") or obj.get("type") or "")
+            payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+            ev = payload.get("event") if isinstance(payload.get("event"), dict) else {}
+            kind = str(ev.get("kind") or payload.get("kind") or "")
+            low = f"{ptype} {kind}".lower()
+            if "reason" in low or "think" in low:
+                continue
+            if "tool" in low:
+                emitter.boundary()
+                saw_delta = False
+                continue
+            if ptype == "run.terminal.completed":
+                t = payload.get("text")
+                if not isinstance(t, str):
+                    t = obj.get("text")
+                if isinstance(t, str) and t and not emitter.emitted:
+                    emitter.emit(t)
+            elif ptype == "run.failed" or ptype.endswith(".failed"):
+                err = payload.get("error") or obj.get("error") or payload.get("message") or obj.get("message")
+                if isinstance(err, dict):
+                    err = json.dumps(err)
+                if isinstance(err, str) and err:
+                    err_f.write(err + "\n")
+                    err_f.flush()
+            elif (ptype.endswith(".delta") and "input_json" not in low) or kind in (
+                "text_delta", "assistant_delta", "message_delta", "output_text_delta"
+            ):
+                text = ""
+                for container in (payload, ev, obj):
+                    raw_d = container.get("delta")
+                    if isinstance(raw_d, str) and raw_d:
+                        text = raw_d
+                        break
+                    if isinstance(raw_d, dict) and raw_d.get("type") in (None, "text", "text_delta", "output_text_delta"):
+                        dt = raw_d.get("text")
+                        if isinstance(dt, str) and dt:
+                            text = dt
+                            break
+                    raw_t = container.get("text")
+                    if isinstance(raw_t, str) and raw_t:
+                        text = raw_t
+                        break
+                if text:
+                    emitter.emit(text)
+                    saw_delta = True
+            elif ptype in ("assistant.message", "assistant.completed", "message.completed", "run.assistant.message") or \
+                 kind in ("assistant_message", "assistant_text") or ev.get("role") == "assistant":
+                if not saw_delta:
+                    text = ""
+                    for container in (payload, ev, obj):
+                        text = extract_content(container.get("text")) or extract_content(container.get("content"))
+                        if text:
+                            break
+                    if text:
+                        emitter.emit(text)
+                emitter.boundary()
+                saw_delta = False
+        emitter.finish()
+
+main()
+' "$ADAPTER_DIR" "$events_path" "$reply_path" "$sess_path" "$err_path" "$printed"
+}
+
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
 
-  local events errors status session_id line final_text
+  local events errors status session_id line final_text session_file event_err printed_session=0
   local -a args
   jamsession_make_temp_dir
   events="$JAMSESSION_TEMP_DIR/events"
@@ -121,6 +240,41 @@ run_agent() {
   args+=("$JAMSESSION_PROMPT")
 
   status=0
+  if jamsession_json_streaming && command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    session_file="$JAMSESSION_TEMP_DIR/session"
+    event_err="$JAMSESSION_TEMP_DIR/event_err"
+    session_id=""
+    if [ "$JAMSESSION_SESSION" != new ]; then
+      session_id="$JAMSESSION_SESSION"
+      jamsession_session "$session_id"
+      printed_session=1
+    fi
+    (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null 2>"$errors") \
+      | stream_muse_output "$events" "$JAMSESSION_TEMP_DIR/reply" "$session_file" "$event_err" "$printed_session"
+    status=${PIPESTATUS[0]}
+    [ ! -s "$errors" ] || cat "$errors" >&2
+    if [ -z "$session_id" ] && [ -s "$session_file" ]; then
+      session_id="$(cat "$session_file")"
+      printed_session=1
+    fi
+    if [ -z "$session_id" ]; then
+      session_id="$(sed -n 's/.*"stream":{"kind":"session","id":"\([^"]*\)".*/\1/p' "$events" | head -n 1)"
+    fi
+    if [ -n "$session_id" ] && [ "$printed_session" -eq 0 ]; then
+      jamsession_session "$session_id"
+    fi
+    if [ "$status" -eq 0 ] && [ -z "$session_id" ]; then
+      jamsession_die "Muse returned no session identifier"
+    fi
+    if [ "$status" -ne 0 ] && [ -s "$events" ] && [ ! -s "$JAMSESSION_TEMP_DIR/reply" ]; then
+      tail -n 1 "$events" >&2
+      [ -s "$event_err" ] || tail -n 1 "$events" >"$event_err"
+    fi
+    status="$(jamsession_refusal_status "$status" "$JAMSESSION_TEMP_DIR/reply" "$errors" "$event_err")"
+    [ -z "$session_id" ] || session_size "$session_id"
+    exit "$status"
+  fi
+
   (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$events" 2>"$errors") || status=$?
   [ ! -s "$errors" ] || cat "$errors" >&2
 

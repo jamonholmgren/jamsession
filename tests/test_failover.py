@@ -287,15 +287,36 @@ class LadderTests(unittest.TestCase):
 # A fake `jamsession` CLI for the failover loop: FAKE_PLAN maps provider to
 # [status, reply]; every call is appended to FAKE_CALLS.
 FAKE_CLI = r"""#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 args = sys.argv[1:]
 stdin = sys.stdin.read()
 with open(os.environ["FAKE_CALLS"], "a") as calls:
     calls.write(json.dumps(args + [stdin]) + "\n")
-plan = json.loads(os.environ["FAKE_PLAN"]).get(args[1], [0, "ok"])
+idx = 1
+while idx < len(args):
+    if args[idx] == "--stream":
+        idx += 1
+    elif args[idx] == "--worksheet":
+        idx += 2
+    else:
+        break
+provider = args[idx] if idx < len(args) else ""
+plan = json.loads(os.environ["FAKE_PLAN"]).get(provider, [0, "ok"])
 status, reply = plan[:2]
 sys.stderr.write(plan[2] if len(plan) > 2 else "")
-sys.stdout.write(reply)
+sys.stderr.flush()
+gate = os.environ.get("FAKE_STREAM_GATE")
+if gate and isinstance(reply, list):
+    for i, chunk in enumerate(reply):
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
+        if i == 0:
+            deadline = time.monotonic() + 5
+            while not os.path.exists(gate) and time.monotonic() < deadline:
+                time.sleep(0.02)
+else:
+    sys.stdout.write(reply if isinstance(reply, str) else "".join(reply))
+    sys.stdout.flush()
 sys.exit(status)
 """
 
@@ -334,7 +355,7 @@ class FailoverRunTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_helper(self, plan, *args, usage=None):
+    def run_helper(self, plan, *args, usage=None, extra_env=None):
         if usage is not None:
             self.usage.write_text(json.dumps({"providers": usage}))
         root = Path(self.temp.name)
@@ -347,6 +368,9 @@ class FailoverRunTests(unittest.TestCase):
                    JAMSESSION_SPEND=str(root / "no-spend.json"),
                    JAMSESSION_USAGE_CACHE=str(root / "no-usage-cache.json"),
                    JAMSESSION_ROUTE_SESSIONS=str(root / "route-sessions"))
+        env.pop("JAMSESSION_STREAM", None)
+        if extra_env:
+            env.update(extra_env)
         reply = subprocess.run([sys.executable, str(ROOT / "usage" / "jamsession_failover.py"), *args],
                                env=env, capture_output=True, text=True, timeout=30)
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
@@ -1026,6 +1050,85 @@ class FailoverRunTests(unittest.TestCase):
                 os.environ.pop("JAMSESSION_ACCOUNTS", None)
             else:
                 os.environ["JAMSESSION_ACCOUNTS"] = old_acc
+
+    def test_streaming_passes_flag_and_retries_refusal_before_stdout(self):
+        reply, calls = self.run_helper(
+            {"claude": [REFUSAL, "", "refusal: limit: quota\n"], "devin": [0, "streamed answer\n"]},
+            "run", "--stream", "claude", "new", "claude-opus-5-5", "medium", "edit", "do it",
+        )
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(reply.stdout, "streamed answer\n")
+        self.assertEqual([call[:3] for call in calls], [["run", "--stream", "claude"], ["run", "--stream", "devin"]])
+        self.assertIn("ran: provider=devin model=claude-opus-5-5 effort=medium session=new", reply.stderr)
+
+    def test_streaming_stops_on_refusal_after_stdout_was_emitted(self):
+        reply, calls = self.run_helper(
+            {"claude": [REFUSAL, "partial reply\n", "refusal: limit: mid-turn\n"], "devin": [0, "second answer\n"]},
+            "run", "--stream", "claude", "new", "claude-opus-5-5", "medium", "edit", "do it",
+        )
+        self.assertEqual(reply.returncode, REFUSAL, reply.stderr)
+        self.assertEqual(reply.stdout, "partial reply\n")
+        self.assertNotIn("second answer", reply.stdout)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("refused after streaming output", reply.stderr)
+
+    def test_streaming_empty_success_still_reports_completion_unknown(self):
+        reply, calls = self.run_helper(
+            {"claude": [0, "  \n", "session: empty-stream\n"], "devin": [0, "second\n"]},
+            "run", "--stream", "claude", "new", "claude-opus-5-5", "medium", "edit", "do it",
+        )
+        self.assertEqual(reply.returncode, 1, reply.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("completion unknown", reply.stderr)
+
+    def test_streaming_env_var_enables_streaming_for_routes_and_tiers(self):
+        self.routes.write_text('[route.fast]\nrungs = [{ provider = "claude", model = "opus@latest", effort = "medium" }]\n')
+        reply, calls = self.run_helper(
+            {"claude": [0, "route streamed\n"]},
+            "run", "--route", "fast", "new", "edit", "go",
+            extra_env={"JAMSESSION_STREAM": "1"},
+        )
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(reply.stdout, "route streamed\n")
+        self.assertEqual(calls[0][:3], ["run", "--stream", "claude"])
+
+    def test_streaming_flushes_stdout_live_before_child_exits(self):
+        root = Path(self.temp.name)
+        gate = root / "release-gate"
+        env = dict(
+            os.environ,
+            JAMSESSION_CLI=str(self.cli),
+            FAKE_CALLS=str(self.calls),
+            FAKE_PLAN=json.dumps({"claude": [0, ["FIRST_CHUNK\n", "SECOND_CHUNK\n"], "session: live-1\n"]}),
+            FAKE_STREAM_GATE=str(gate),
+            JAMSESSION_USAGE_JSON=str(self.usage),
+            JAMSESSION_MODELS=str(ROOT / "models.toml"),
+            JAMSESSION_ROUTES=str(self.routes),
+            JAMSESSION_ADAPTER_DIR=str(self.adapters),
+            JAMSESSION_LATEST_CACHE=str(root / "latest.json"),
+            JAMSESSION_ACCOUNTS=str(root / "no-accounts.toml"),
+            JAMSESSION_SESSION_ACCOUNTS=str(root / "no-sessions.json"),
+            JAMSESSION_SPEND=str(root / "no-spend.json"),
+            JAMSESSION_USAGE_CACHE=str(root / "no-usage-cache.json"),
+            JAMSESSION_ROUTE_SESSIONS=str(root / "route-sessions"),
+        )
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "usage" / "jamsession_failover.py"),
+             "run", "--stream", "claude", "new", "claude-opus-5-5", "medium", "edit", "live"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            first_line = proc.stdout.readline()
+            self.assertEqual(first_line, "FIRST_CHUNK\n")
+            self.assertIsNone(proc.poll(), "first chunk should arrive before child exits")
+            gate.write_text("go")
+            rest, stderr = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, stderr)
+            self.assertEqual(rest, "SECOND_CHUNK\n")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
 
 
 if __name__ == "__main__":

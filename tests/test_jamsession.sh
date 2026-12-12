@@ -18,7 +18,7 @@ unset JAMSESSION_HOME JAMSESSION_ADAPTER_DIR JAMSESSION_CONFIG JAMSESSION_SKILL_
   JAMSESSION_SECURITY_BIN JAMSESSION_SPEND \
   JAMSESSION_ACCOUNT_KIND JAMSESSION_ACCOUNT_NAME JAMSESSION_ACCOUNT_BACKEND \
   JAMSESSION_ACCOUNT_PROVIDER JAMSESSION_MODELS JAMSESSION_FAILOVER_STEP \
-  JAMSESSION_USAGE_CACHE
+  JAMSESSION_USAGE_CACHE JAMSESSION_STREAM JAMSESSION_STREAM_CLI
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/jamsession-test.XXXXXX")"
@@ -1695,6 +1695,7 @@ check "installer installs Devin's adapter" test -x "$INSTALL_HOME/.agents/jamses
 check "installer installs Muse's adapter" test -x "$INSTALL_HOME/.agents/jamsession/adapters/jamsession_muse"
 check "installer installs Antigravity's adapter" test -x "$INSTALL_HOME/.agents/jamsession/adapters/jamsession_antigravity"
 check "installer includes Codex's native control helper" test -f "$INSTALL_HOME/.agents/jamsession/adapters/_jamsession_codex_control.py"
+check "installer includes the shared stream helper" cmp -s "$ROOT/adapters/_jamsession_stream.py" "$INSTALL_HOME/.agents/jamsession/adapters/_jamsession_stream.py"
 check "installer links the command" test -L "$INSTALL_HOME/.local/bin/jamsession"
 check "installer installs the accounts helper" test -x "$INSTALL_HOME/.agents/jamsession/bin/jamsession_accounts.py"
 check "installer ships the accounts example" contains "$INSTALL_HOME/.agents/jamsession/accounts.toml.example" CLAUDE_CONFIG_DIR
@@ -2150,6 +2151,7 @@ run_uninstall "$UNINSTALL_HOME"
 check "uninstall succeeds on a clean installation" test "$status" -eq 0
 check "uninstall reports completion" contains "$stdout_file" "Jam Session is uninstalled."
 check "uninstall removes the installation tree" test ! -e "$UNINSTALL_HOME/.agents/jamsession"
+check "uninstall removes the shared stream helper" test ! -e "$UNINSTALL_HOME/.agents/jamsession/adapters/_jamsession_stream.py"
 check "uninstall removes the command symlink" test ! -e "$UNINSTALL_HOME/.local/bin/jamsession"
 check "uninstall removes the default skill" test ! -e "$UNINSTALL_HOME/.agents/skills/jamsession-summon-agent"
 check "uninstall removes an installed optional skill" test ! -e "$UNINSTALL_HOME/.agents/skills/jamsession-work-over-ssh"
@@ -2293,6 +2295,403 @@ check "retired skill identifiers are absent from active source" \
   sh -c "! grep -R -E 'jamsession-(agent-worker-task|run-remote-agents)' '$ROOT/skills' '$ROOT/jamsession' '$ROOT/README.md' '$ROOT/index.html'"
 check "the website summarizes orchestrator support skills" \
   grep -Fq 'supporting skills for worksheets, worker discipline, and SSH' "$ROOT/index.html"
+
+# --- Opt-in streaming (--stream / JAMSESSION_STREAM=1) -----------------------
+run_command "$ROOT/jamsession" help
+check "main help documents --stream on run" contains "$stdout_file" "jamsession run [--stream]"
+run_command "$ROOT/jamsession" help run
+check "run help documents --stream and JAMSESSION_STREAM=1" contains "$stdout_file" "JAMSESSION_STREAM=1"
+check "run help explains Devin's raw output" contains "$stdout_file" "where the harness exposes structured events; Devin passes raw output through"
+run_command "$ROOT/jamsession" help configure
+check "configure help documents JAMSESSION_STREAM=1" contains "$stdout_file" "JAMSESSION_STREAM=1"
+
+STREAM_BIN="$TEMP_ROOT/stream-bin"
+mkdir -p "$STREAM_BIN"
+
+cat >"$STREAM_BIN/claude" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = agents ]; then printf '[]\n'; exit 0; fi
+printf '%s\n' "$*" >"$FAKE_LOG"
+if [ "${FAKE_CLAUDE_MODE:-deltas}" = assistant ]; then
+  printf '%s\n' \
+    '{"type":"assistant","message":{"id":"m1","content":[{"type":"thinking","thinking":"SECRET_THINK"},{"type":"text","text":"First step."},{"type":"tool_use","id":"t1","name":"Bash","input":{"cmd":"ls"}}]}}' \
+    '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Second step."}]}}' \
+    '{"type":"result","subtype":"success","result":"Second step.","total_cost_usd":0.25}'
+elif [ "${FAKE_CLAUDE_MODE:-deltas}" = auth_error ]; then
+  printf '%s\n' \
+    '{"type":"system","subtype":"init","session_id":"s1"}' \
+    '{"type":"assistant","error":"authentication_failed","message":{"model":"<synthetic>","content":[{"type":"text","text":"Not logged in · Please run /login"}]}}' \
+    '{"type":"result","subtype":"success","is_error":true,"result":"Request failed"}'
+elif [ "${FAKE_CLAUDE_MODE:-deltas}" = synthetic_model ]; then
+  printf '%s\n' \
+    '{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Not logged in · Please run /login"}]}}' \
+    '{"type":"result","subtype":"success","is_error":true,"result":"Request failed"}'
+elif [ "${FAKE_CLAUDE_MODE:-deltas}" = nested ]; then
+  [ -z "${JAMSESSION_STREAM+x}${JAMSESSION_STREAM_CLI+x}${JAMSESSION_STREAM_ACTIVE+x}" ] || exit 1
+  FAKE_CLAUDE_MODE=text_only "$JAMSESSION_CLI" run claude new default high read 'inner run' || exit $?
+elif [ "${FAKE_CLAUDE_MODE:-deltas}" = text_only ]; then
+  printf '%s\n' 'NON_STREAM_TEXT'
+else
+  printf '%s\n' \
+    '{"type":"system","subtype":"init","session_id":"s1"}' \
+    '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"SECRET_THINK"}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}' \
+    '{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Checking "}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"files."}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_stop","index":1}}' \
+    '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Checking files."}]}}' \
+    '{"type":"stream_event","event":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t1","name":"Bash","input":{}}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"ls\"}"}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_stop","index":2}}' \
+    '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"cmd":"ls"}}]}}' \
+    '{"type":"stream_event","event":{"type":"message_stop"}}' \
+    '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"TOOL_OUTPUT"}]}}' \
+    '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2"}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"All done."}}}' \
+    '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}' \
+    '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"All done."}]}}' \
+    '{"type":"stream_event","event":{"type":"message_stop"}}' \
+    '{"type":"result","subtype":"success","result":"All done.","total_cost_usd":0.42}'
+fi
+exit "${FAKE_EXIT:-0}"
+EOF
+
+cat >"$STREAM_BIN/codex" <<'EOF'
+#!/usr/bin/env bash
+last=
+take_last=0
+for argument in "$@"; do
+  if [ "$take_last" -eq 1 ]; then last=$argument; take_last=0; fi
+  [ "$argument" = -o ] && take_last=1
+done
+printf '%s\n' "$*" >"$FAKE_LOG"
+printf '%s' 'All set.' >"$last"
+if [ "${FAKE_CODEX_MODE:-deltas}" = fallback ]; then
+  printf '%s\n' '{"thread_id":"codex-stream-fb","type":"thread.started"}'
+elif [ "${FAKE_CODEX_MODE:-deltas}" = refusal ]; then
+  printf '%s\n' '{"type":"thread.started","thread_id":"codex-stream-ref"}' \
+    '{"type":"error","message":"You have hit your usage limit. Try again later."}'
+  : >"$last"
+  exit 1
+else
+  printf '%s\n' \
+    '{"thread_id":"codex-stream-1","type":"thread.started"}' \
+    '{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"SECRET_REASON"}}' \
+    '{"type":"item.agent_message.delta","item_id":"m1","delta":"Looking "}' \
+    '{"type":"item.agent_message.delta","item_id":"m1","delta":"around."}' \
+    '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Looking around."}}' \
+    '{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"ls"}}' \
+    '{"type":"item.completed","item":{"id":"m2","type":"agent_message","text":"All set."}}'
+fi
+exit "${FAKE_EXIT:-0}"
+EOF
+
+cat >"$STREAM_BIN/copilot" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$FAKE_LOG"
+if [ "${FAKE_COPILOT_MODE:-deltas}" = message_only ]; then
+  printf '%s\n' \
+    '{"type":"assistant.reasoning","data":{"content":"SECRET_REASON"}}' \
+    '{"type":"assistant.message","data":{"messageId":"m1","content":"Message only."}}'
+elif [ "${FAKE_COPILOT_MODE:-deltas}" = refusal ]; then
+  printf '%s\n' '{"type":"session.error","data":{"message":"rate limit exceeded"}}'
+  exit 1
+else
+  printf '%s\n' \
+    '{"type":"assistant.reasoning_delta","data":{"reasoningId":"r1","deltaContent":"SECRET_THINK"}}' \
+    '{"type":"assistant.message_delta","data":{"messageId":"m1","deltaContent":"Inspecting "}}' \
+    '{"type":"assistant.message_delta","data":{"messageId":"m1","deltaContent":"repo."}}' \
+    '{"type":"assistant.message","data":{"messageId":"m1","content":"Inspecting repo."}}' \
+    '{"type":"tool.execution_start","data":{"toolName":"bash"}}' \
+    '{"type":"tool.execution_complete","data":{"toolName":"bash"}}' \
+    '{"type":"assistant.message_delta","data":{"messageId":"m2","deltaContent":"Done."}}' \
+    '{"type":"assistant.message","data":{"messageId":"m2","content":"Done."}}'
+fi
+exit "${FAKE_EXIT:-0}"
+EOF
+
+cat >"$STREAM_BIN/agy" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = models ]; then
+  printf '%s\n' 'gemini-4-neon-medium Gemini 4 Neon (Medium)' 'gemini-4-neon-high Gemini 4 Neon (High)'
+  exit 0
+fi
+printf '%s\n' "$@" >"$FAKE_LOG"
+printf '%s\n' \
+  '{"event":"init","conversation_id":"agy-stream-1","init":{}}' \
+  '{"event":"step_update","step_update":{"conversation_id":"agy-stream-1","step_index":0,"state":"DONE","step_type":"user_input"}}' \
+  '{"event":"step_update","step_update":{"conversation_id":"agy-stream-1","step_index":1,"state":"ACTIVE","step_type":"thought","thinking_delta":"SECRET_THOUGHT"}}' \
+  '{"event":"step_update","step_update":{"conversation_id":"agy-stream-1","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Checking "}}' \
+  '{"event":"step_update","step_update":{"conversation_id":"agy-stream-1","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"now."}}' \
+  '{"event":"step_update","step_update":{"conversation_id":"agy-stream-1","step_index":3,"state":"DONE","step_type":"tool_call","text":"TOOL_TRACE"}}' \
+  '{"event":"step_update","step_update":{"conversation_id":"agy-stream-1","step_index":4,"state":"ACTIVE","step_type":"agent_response","text_delta":"Finished."}}' \
+  '{"event":"step_update","step_update":{"conversation_id":"agy-stream-1","step_index":4,"state":"DONE","step_type":"agent_response","text_delta":"\n"}}' \
+  '{"event":"result","result":{"conversation_id":"agy-stream-1","status":"SUCCESS","response":"Finished.\n","usage":{"total_tokens":4321}}}'
+exit "${FAKE_EXIT:-0}"
+EOF
+
+cat >"$STREAM_BIN/muse" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$FAKE_LOG"
+if [ "${FAKE_MUSE_MODE:-deltas}" = terminal_only ]; then
+  printf '%s\n' \
+    '{"stream":{"kind":"session","id":"muse-stream-term"},"payload_type":"runtime.command.accepted"}' \
+    '{"payload_type":"run.terminal.completed","payload":{"text":"TERMINAL_ONLY"}}'
+elif [ "${FAKE_MUSE_MODE:-deltas}" = refusal ]; then
+  printf '%s\n' '{"payload_type":"run.failed","error":"Not authenticated. Run muse auth login."}'
+  exit 1
+else
+  printf '%s\n' \
+    '{"stream":{"kind":"session","id":"muse-stream-1"},"payload_type":"runtime.command.accepted"}' \
+    '{"payload_type":"reasoning.delta","payload":{"delta":"SECRET_REASON"}}' \
+    '{"payload_type":"assistant.text.delta","payload":{"delta":"First "}}' \
+    '{"payload_type":"assistant.text.delta","payload":{"delta":"thought."}}' \
+    '{"payload_type":"tool.call","payload":{"name":"shell"}}' \
+    '{"payload_type":"assistant.message","payload":{"text":"Final reply."}}' \
+    '{"payload_type":"run.terminal.completed","payload":{"text":"Final reply."}}'
+fi
+exit "${FAKE_EXIT:-0}"
+EOF
+
+chmod 755 "$STREAM_BIN"/*
+
+# Config precedence: --stream overrides JAMSESSION_STREAM=0 in jamsession.conf.
+STREAM_EMPTY_CONF="$TEMP_ROOT/stream-empty.conf"
+: >"$STREAM_EMPTY_CONF"
+STREAM_OFF_CONF="$TEMP_ROOT/stream-off.conf"
+printf 'JAMSESSION_STREAM=0\n' >"$STREAM_OFF_CONF"
+STREAM_ON_CONF="$TEMP_ROOT/stream-on.conf"
+printf 'JAMSESSION_STREAM=1\n' >"$STREAM_ON_CONF"
+STREAM_WS="$TEMP_ROOT/stream-worksheet.md"
+printf '# Stream test\n' >"$STREAM_WS"
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_OFF_CONF" JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run --stream --worksheet "$STREAM_WS" claude new default high read 'stream test'
+check "Claude --stream succeeds and overrides JAMSESSION_STREAM=0 in config" test "$status" -eq 0
+check "Claude --stream passes stream-json partial-messages flags" contains "$LOG" "--output-format stream-json --verbose --include-partial-messages"
+check "Claude --stream separates pre-tool narration and final text without duplication" \
+  equals "$stdout_file" $'Checking files.\n\nAll done.'
+check "Claude --stream omits thinking deltas and tool traces" \
+  sh -c "! grep -Eq 'SECRET_THINK|TOOL_OUTPUT' '$stdout_file'"
+check "Claude --stream works with --worksheet logging" contains "$STREAM_WS" "run claude "
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_ON_CONF" JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run claude new default high read 'config stream'
+check "JAMSESSION_STREAM=1 in jamsession.conf enables streaming" \
+  contains "$LOG" "--output-format stream-json --verbose --include-partial-messages"
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_CLAUDE_MODE=assistant JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run --stream claude new default high read 'assistant fallback'
+check "Claude --stream falls back to assistant message text when no deltas arrive" \
+  equals "$stdout_file" $'First step.\n\nSecond step.'
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_CLAUDE_MODE=auth_error JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run --stream claude new default high read 'auth fail'
+check "Claude --stream classifies synthetic login refusal as exit 75" test "$status" -eq 75
+check "Claude --stream keeps synthetic assistant and result errors off stdout" test ! -s "$stdout_file"
+check "Claude --stream keeps synthetic provider unavailable guard" contains "$stderr_file" "provider unavailable"
+check "Claude --stream emits auth refusal line" contains "$stderr_file" "refusal: auth:"
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_CLAUDE_MODE=synthetic_model JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run --stream claude new default high read 'marker-only auth fail'
+check "Claude --stream classifies a marker-only synthetic login refusal as exit 75" test "$status" -eq 75
+check "Claude --stream keeps marker-only synthetic text off stdout" test ! -s "$stdout_file"
+check "Claude --stream reports the marker-only login diagnostic" contains "$stderr_file" "refusal: auth: Not logged in"
+
+STREAM_SPEND="$TEMP_ROOT/stream-spend.json"
+rm -f "$STREAM_SPEND"
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" JAMSESSION_SPEND="$STREAM_SPEND" \
+  JAMSESSION_ACCOUNT_KIND=api JAMSESSION_ACCOUNT_PROVIDER=claude JAMSESSION_ACCOUNT_NAME=apipool \
+  JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run --stream claude new default high read 'api cost'
+check "Claude --stream API run succeeds" test "$status" -eq 0
+check "Claude --stream API run records total_cost_usd from raw JSONL" contains "$STREAM_SPEND" "0.42"
+check "Claude --stream API run still streams plain text" equals "$stdout_file" $'Checking files.\n\nAll done.'
+
+# message --resume-with must not stream even when JAMSESSION_STREAM=1 is in env or config.
+run_command env FAKE_LOG="$LOG" FAKE_CLAUDE_MODE=text_only JAMSESSION_STREAM=1 \
+  JAMSESSION_CONFIG="$STREAM_ON_CONF" JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" message claude target-sess 'hello' --resume-with default high read
+check "message --resume-with ignores JAMSESSION_STREAM=1 from env and config" \
+  sh -c "grep -Fq -- '--output-format text' '$LOG' && ! grep -Fq -- 'stream-json' '$LOG'"
+check "message --resume-with preserves plain text response" equals "$stdout_file" "NON_STREAM_TEXT"
+
+# Codex CLI streaming
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" JAMSESSION_CODEX_CONTROL_SOCKET="$TEMP_ROOT/no-sock" \
+  JAMSESSION_CODEX_BIN="$STREAM_BIN/codex" \
+  "$ROOT/jamsession" run --stream codex new default high read 'codex stream'
+check "Codex CLI --stream succeeds" test "$status" -eq 0
+check "Codex CLI --stream emits session from reordered thread.started" contains "$stderr_file" "session: codex-stream-1"
+check "Codex CLI --stream separates text across tools without duplicating -o" \
+  equals "$stdout_file" $'Looking around.\n\nAll set.'
+check "Codex CLI --stream omits reasoning" sh -c "! grep -Fq 'SECRET_REASON' '$stdout_file'"
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_CODEX_MODE=fallback JAMSESSION_CODEX_CONTROL_SOCKET="$TEMP_ROOT/no-sock" \
+  JAMSESSION_CODEX_BIN="$STREAM_BIN/codex" \
+  "$ROOT/jamsession" run --stream codex new default high read 'codex fallback'
+check "Codex CLI --stream falls back to -o last message when no agent_message events arrived" \
+  equals "$stdout_file" "All set."
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_CODEX_MODE=refusal JAMSESSION_CODEX_CONTROL_SOCKET="$TEMP_ROOT/no-sock" \
+  JAMSESSION_CODEX_BIN="$STREAM_BIN/codex" \
+  "$ROOT/jamsession" run --stream codex new default high read 'codex refusal'
+check "Codex CLI --stream classifies error event refusal as exit 75" test "$status" -eq 75
+check "Codex CLI --stream refusal has empty stdout" test ! -s "$stdout_file"
+
+# Copilot streaming
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" JAMSESSION_COPILOT_BIN="$STREAM_BIN/copilot" \
+  "$ROOT/jamsession" run --stream copilot new auto default edit 'copilot stream'
+check "Copilot --stream succeeds" test "$status" -eq 0
+check "Copilot --stream passes --output-format json --stream on" contains "$LOG" "--output-format json --stream on"
+check "Copilot --stream extracts deltas with boundary and omits reasoning" \
+  equals "$stdout_file" $'Inspecting repo.\n\nDone.'
+check "Copilot --stream omits reasoning deltas" sh -c "! grep -Fq 'SECRET_THINK' '$stdout_file'"
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_COPILOT_MODE=message_only JAMSESSION_COPILOT_BIN="$STREAM_BIN/copilot" \
+  "$ROOT/jamsession" run --stream copilot new auto default edit 'copilot msg'
+check "Copilot --stream falls back to assistant.message when no deltas arrive" \
+  equals "$stdout_file" "Message only."
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_COPILOT_MODE=refusal JAMSESSION_COPILOT_BIN="$STREAM_BIN/copilot" \
+  "$ROOT/jamsession" run --stream copilot new auto default edit 'copilot refusal'
+check "Copilot --stream classifies session.error refusal as exit 75" test "$status" -eq 75
+check "Copilot --stream refusal has empty stdout" test ! -s "$stdout_file"
+
+# Devin streaming
+DEVIN_STREAM_STATE="$TEMP_ROOT/devin-stream-state"
+rm -f "$DEVIN_STREAM_STATE" "$JAMSESSION_DEVIN_EXHAUSTED_DIR/devin-exhausted-grok-4.6"
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_DEVIN_STATE="$DEVIN_STREAM_STATE" JAMSESSION_DEVIN_AUTOMATION=0 \
+  JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
+  "$ROOT/jamsession" run --stream devin new grok-4.6 high edit 'devin stream'
+check "Devin --stream tees stdout and succeeds" sh -c "[ $status -eq 0 ] && [ \"\$(cat '$stdout_file')\" = 'DEVIN_RESULT' ]"
+check "Devin --stream still reports new session ID" contains "$stderr_file" "session: new-devin-session"
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_DEVIN_STATE="$DEVIN_STREAM_STATE" FAKE_EXIT=1 \
+  FAKE_DEVIN_ERR="resource_exhausted: weekly quota" JAMSESSION_DEVIN_AUTOMATION=0 \
+  JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
+  "$ROOT/jamsession" run --stream devin new grok-4.6 high edit 'devin quota'
+check "Devin --stream preserves exit 75 and exhaustion mark" \
+  sh -c "[ $status -eq 75 ] && [ -s '$JAMSESSION_DEVIN_EXHAUSTED_DIR/devin-exhausted-grok-4.6' ]"
+rm -f "$JAMSESSION_DEVIN_EXHAUSTED_DIR/devin-exhausted-grok-4.6"
+
+# Antigravity streaming
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" JAMSESSION_ANTIGRAVITY_BIN="$STREAM_BIN/agy" \
+  "$ROOT/jamsession" run --stream antigravity new default medium edit 'agy stream'
+check "Antigravity --stream succeeds" test "$status" -eq 0
+check "Antigravity --stream emits session and session-size" \
+  sh -c "grep -Fq 'session: agy-stream-1' '$stderr_file' && grep -Fq 'session-size: 4321 tokens' '$stderr_file'"
+check "Antigravity --stream separates response steps and avoids result duplication" \
+  equals "$stdout_file" $'Checking now.\n\nFinished.'
+check "Antigravity --stream omits thinking and tool steps" \
+  sh -c "! grep -Eq 'SECRET_THOUGHT|TOOL_TRACE' '$stdout_file'"
+
+PARTIAL_ADAPTERS="$TEMP_ROOT/partial-adapters"
+mkdir -p "$PARTIAL_ADAPTERS"
+cp "$ROOT/adapters/"{_jamsession_adapter_common,jamsession_antigravity,jamsession_copilot} "$PARTIAL_ADAPTERS/"
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" JAMSESSION_ADAPTER_DIR="$PARTIAL_ADAPTERS" JAMSESSION_ANTIGRAVITY_BIN="$STREAM_BIN/agy" \
+  "$ROOT/jamsession" run --stream antigravity new default medium edit 'partial install'
+check "Antigravity succeeds without the stream helper" test "$status" -eq 0
+check "Antigravity still decodes its final response without the stream helper" equals "$stdout_file" "Finished."
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" JAMSESSION_ADAPTER_DIR="$PARTIAL_ADAPTERS" JAMSESSION_COPILOT_BIN="$FAKE_BIN/copilot" \
+  "$ROOT/jamsession" run --stream copilot new auto default edit 'partial install'
+check "Copilot succeeds without the stream helper" test "$status" -eq 0
+check "Copilot still emits its final response without the stream helper" equals "$stdout_file" "COPILOT_RESULT"
+check "Copilot requests buffered output without the stream helper" sh -c "! grep -Fq -- '--stream' '$LOG'"
+
+# Grok streaming
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_GROK_STREAM=1 JAMSESSION_GROK_BIN="$FAKE_BIN/grok" \
+  "$ROOT/jamsession" run --stream grok new default high edit 'grok stream'
+check "Grok --stream succeeds" test "$status" -eq 0
+check "Grok --stream includes pre-tool narration separated by blank line" \
+  equals "$stdout_file" $'Checking the claim.\n\nFINAL ANSWER'
+
+GROK_STREAM_MARK="$TEMP_ROOT/grok-stream-402"
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_GROK_402=1 JAMSESSION_GROK_NO_CREDIT_MARK="$GROK_STREAM_MARK" \
+  JAMSESSION_GROK_BIN="$FAKE_BIN/grok" \
+  "$ROOT/jamsession" run --stream grok new default high edit 'grok 402'
+check "Grok --stream preserves 402 refusal and exhaustion marker" \
+  sh -c "[ $status -eq 75 ] && [ -s '$GROK_STREAM_MARK' ]"
+
+# Muse streaming
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" JAMSESSION_MUSE_BIN="$STREAM_BIN/muse" \
+  "$ROOT/jamsession" run --stream muse new muse-model medium read 'muse stream'
+check "Muse --stream succeeds" test "$status" -eq 0
+check "Muse --stream emits session from stream envelope" contains "$stderr_file" "session: muse-stream-1"
+check "Muse --stream separates deltas and messages without duplicating terminal text" \
+  equals "$stdout_file" $'First thought.\n\nFinal reply.'
+check "Muse --stream omits reasoning deltas" sh -c "! grep -Fq 'SECRET_REASON' '$stdout_file'"
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_MUSE_MODE=terminal_only JAMSESSION_MUSE_BIN="$STREAM_BIN/muse" \
+  "$ROOT/jamsession" run --stream muse new muse-model medium read 'muse term'
+check "Muse --stream falls back to run.terminal.completed when no deltas arrive" \
+  equals "$stdout_file" "TERMINAL_ONLY"
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_MUSE_MODE=refusal JAMSESSION_MUSE_BIN="$STREAM_BIN/muse" \
+  "$ROOT/jamsession" run --stream muse new muse-model medium read 'muse refusal'
+check "Muse --stream classifies run.failed auth refusal as exit 75" test "$status" -eq 75
+check "Muse --stream refusal has empty stdout" test ! -s "$stdout_file"
+
+# Cursor streaming fallback warning
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" JAMSESSION_CURSOR_BIN="$FAKE_BIN/cursor-agent" \
+  "$ROOT/jamsession" run --stream cursor new cursor-model high read 'cursor stream'
+check "Cursor --stream succeeds with end-of-turn output" test "$status" -eq 0
+check "Cursor --stream emits warning on stderr" \
+  contains "$stderr_file" "warning: cursor does not support streaming; outputting at end"
+check "Cursor --stream still prints decoded end-of-turn result" \
+  equals "$stdout_file" 'CURSOR_RESULT
+"quoted" \ path'
+
+# Direct env var JAMSESSION_STREAM=1 works for cursor warning too
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" JAMSESSION_STREAM=1 JAMSESSION_CURSOR_BIN="$FAKE_BIN/cursor-agent" \
+  "$ROOT/jamsession" run cursor new cursor-model high read 'cursor env stream'
+check "JAMSESSION_STREAM=1 in env triggers cursor warning" \
+  contains "$stderr_file" "warning: cursor does not support streaming; outputting at end"
+
+# CLI option parsing for --stream with --failover, tier (4-arg), and --route
+STREAM_GROUPS="$TEMP_ROOT/stream-groups.toml"
+cat >"$STREAM_GROUPS" <<'EOF'
+tiers = ["fast"]
+[group.fast]
+rungs = [
+  { provider = "claude", model = "claude-opus-5-5", effort = "medium", meter = false },
+]
+EOF
+STREAM_ROUTES="$TEMP_ROOT/stream-routes.toml"
+cat >"$STREAM_ROUTES" <<'EOF'
+[route.quick]
+group = "fast"
+EOF
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_OFF_CONF" \
+  JAMSESSION_GROUPS="$STREAM_GROUPS" JAMSESSION_ROUTES="$STREAM_ROUTES" \
+  JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run --stream --failover --min-usage 0 claude new claude-opus-5-5 medium read 'failover stream'
+check "jamsession run --stream --failover succeeds" test "$status" -eq 0
+check "jamsession run --stream --failover streams plain text" equals "$stdout_file" $'Checking files.\n\nAll done.'
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_OFF_CONF" \
+  JAMSESSION_GROUPS="$STREAM_GROUPS" JAMSESSION_ROUTES="$STREAM_ROUTES" \
+  JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run --stream fast new read 'tier stream'
+check "jamsession run --stream <tier> (4-arg) succeeds" test "$status" -eq 0
+check "jamsession run --stream <tier> streams plain text" equals "$stdout_file" $'Checking files.\n\nAll done.'
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_OFF_CONF" \
+  JAMSESSION_GROUPS="$STREAM_GROUPS" JAMSESSION_ROUTES="$STREAM_ROUTES" \
+  JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run --stream --route quick new read 'route stream'
+check "jamsession run --stream --route succeeds" test "$status" -eq 0
+check "jamsession run --stream --route streams plain text" equals "$stdout_file" $'Checking files.\n\nAll done.'
+
+run_command env FAKE_LOG="$LOG" JAMSESSION_CONFIG="$STREAM_EMPTY_CONF" FAKE_CLAUDE_MODE=nested \
+  JAMSESSION_GROUPS="$STREAM_GROUPS" JAMSESSION_ROUTES="$STREAM_ROUTES" JAMSESSION_CLAUDE_BIN="$STREAM_BIN/claude" \
+  "$ROOT/jamsession" run --stream --route quick new read 'outer run'
+check "a routed streaming provider can run a nested jamsession" test "$status" -eq 0
+check "the nested run uses buffered provider output" contains "$LOG" "--output-format text"
+check "the outer run receives the nested reply" equals "$stdout_file" "NON_STREAM_TEXT"
 
 check "Codex native control delivery and resume contracts" python3 "$ROOT/tests/test_codex_control.py"
 check "Codex launch settings preserve native configuration" python3 "$ROOT/tests/test_codex_launch_settings.py"

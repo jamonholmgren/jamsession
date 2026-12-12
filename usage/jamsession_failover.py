@@ -1071,15 +1071,61 @@ LAST_SESSION: dict[str, str] = {}  # the `session:` line of the latest attempt
 
 
 def attempt(cli: str, worksheet: str, candidate: Candidate, session: str, access: str, prompt: bytes,
-            remember: bool = False) -> tuple[int, bytes]:
-    command = [cli, "run"] + (["--worksheet", worksheet] if worksheet else []) + [
-        candidate.provider_arg(), session, candidate.model, candidate.effort, access, "-"]
+            remember: bool = False, stream: bool = False) -> tuple[int, bytes]:
+    command = ([cli, "run"] + (["--stream"] if stream else [])
+               + (["--worksheet", worksheet] if worksheet else [])
+               + [candidate.provider_arg(), session, candidate.model, candidate.effort, access, "-"])
     # The selector that chose the first account must not veto a later account.
     env = os.environ.copy()
     env.pop(accounts.env_var(candidate.provider), None)
     # This child is the ladder, not the caller's choice. A bare default pool
     # must not warn again or switch to a later account.
     env["JAMSESSION_FAILOVER_STEP"] = "1"
+    if stream:
+        env["JAMSESSION_STREAM"] = "1"
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        emitted_any = False
+        emitted_nonwhite = False
+
+        def feed() -> None:
+            try:
+                process.stdin.write(prompt)
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
+
+        def pump_stdout() -> None:
+            nonlocal emitted_any, emitted_nonwhite
+            try:
+                while True:
+                    chunk = process.stdout.read1(4096)
+                    if not chunk:
+                        break
+                    emitted_any = True
+                    if not emitted_nonwhite and chunk.strip():
+                        emitted_nonwhite = True
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+            finally:
+                process.stdout.close()
+
+        writer = threading.Thread(target=feed, daemon=True)
+        reader = threading.Thread(target=pump_stdout, daemon=True)
+        writer.start()
+        reader.start()
+        LAST_SESSION.clear()
+        for line in process.stderr:
+            if line.startswith(b"session: "):
+                LAST_SESSION["id"] = line[len(b"session: "):].decode(errors="replace").strip()
+                if remember and LAST_SESSION["id"]:  # now, so a run stopped midway can still be resumed
+                    remember_route_session(LAST_SESSION["id"], candidate)
+            sys.stderr.buffer.write(line)
+            sys.stderr.buffer.flush()
+        reader.join()
+        status = process.wait()
+        writer.join()
+        return status, (b"x" if emitted_nonwhite else (b" " if emitted_any else b""))
+
     with tempfile.TemporaryFile() as reply:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=reply, stderr=subprocess.PIPE, env=env)
 
@@ -1177,7 +1223,7 @@ def skip_reason(candidate: Candidate, usage: Usage, min_usage: float) -> str:
 
 
 def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *, cli: str, worksheet: str,
-        min_usage: float, latest: "Latest | None" = None, remember: bool = False) -> int:
+        min_usage: float, latest: "Latest | None" = None, remember: bool = False, stream: bool = False) -> int:
     if not candidates:
         print("failover: all routes refused or were skipped; there is no answer", file=sys.stderr)
         return REFUSAL
@@ -1213,15 +1259,19 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
             print(f"failover: session {session} cannot move across providers; starting new with only this prompt",
                   file=sys.stderr)
         tried += 1
-        status, reply = attempt(cli, worksheet, candidate, this_session, access, prompt, remember)
+        status, reply = attempt(cli, worksheet, candidate, this_session, access, prompt, remember, stream=stream)
         if status == REFUSAL:
+            if stream and reply:
+                print(f"failover: {candidate.label()} refused after streaming output; not retrying", file=sys.stderr)
+                return status
             print(f"failover: {candidate.label()} refused", file=sys.stderr)
             continue
         if status == 0 and not reply.strip():
             print("completion unknown: provider returned no answer; not retrying automatically", file=sys.stderr)
             status = 1
-        sys.stdout.buffer.write(reply)
-        sys.stdout.buffer.flush()
+        if not stream:
+            sys.stdout.buffer.write(reply)
+            sys.stdout.buffer.flush()
         moved = candidate is not requested
         print(f"ran: provider={candidate.provider_arg()} model={candidate.model} effort={candidate.effort} "
               f"session={'resumed' if this_session != 'new' else 'new'}"
@@ -1264,7 +1314,7 @@ def avoid(candidates: list[Candidate], names: set[str]) -> list[Candidate]:
 
 def parse_options(args: list[str]) -> tuple[dict, list[str]]:
     options = {"allow_lower": False, "lowest_tier": "", "min_usage": None, "worksheet": "", "route": "", "json": False,
-               "avoid": set()}
+               "avoid": set(), "stream": os.environ.get("JAMSESSION_STREAM") == "1"}
     rest: list[str] = []
     iterator = iter(args)
     for arg in iterator:
@@ -1275,6 +1325,8 @@ def parse_options(args: list[str]) -> tuple[dict, list[str]]:
             options["avoid"] |= {item.strip().lower() for item in value.split(",") if item.strip()}
         elif arg == "--allow-lower":
             options["allow_lower"] = True
+        elif arg == "--stream":
+            options["stream"] = True
         elif arg == "--json":
             options["json"] = True
         elif arg in ("--min-usage", "--worksheet", "--route", "--lowest-tier"):
@@ -1370,7 +1422,7 @@ def main(argv: list[str]) -> int:
         if access not in ("read", "edit"):
             raise Failure("access must be read or edit")
         return run(candidates, session, access, read_prompt(prompt), cli=cli, worksheet=options["worksheet"],
-                   min_usage=min_usage, remember=bool(options["route"]))
+                   min_usage=min_usage, remember=bool(options["route"]), stream=options["stream"])
     raise Failure(f"unknown command '{command}'")
 
 

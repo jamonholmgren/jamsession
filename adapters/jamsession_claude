@@ -116,15 +116,130 @@ list_models() {
   done <<<"$choices"
 }
 
+stream_claude_output() {
+  local raw_path="$1" text_path="$2" err_path="$3"
+  "${JAMSESSION_PYTHON_BIN:-python3}" -u -c '
+import json, sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from _jamsession_stream import StreamEmitter
+
+def main():
+    raw_path, text_path, err_path = sys.argv[1:4]
+    saw_text_delta = False
+    in_text_block = False
+
+    with open(raw_path, "w", encoding="utf-8") as raw_f, \
+         open(text_path, "w", encoding="utf-8") as text_f, \
+         open(err_path, "w", encoding="utf-8") as err_f:
+        emitter = StreamEmitter(text_f)
+
+        for line in sys.stdin:
+            raw_f.write(line)
+            raw_f.flush()
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if not stripped.startswith("{"):
+                emitter.emit(line)
+                continue
+            try:
+                obj = json.loads(stripped)
+            except ValueError:
+                emitter.emit(line)
+                continue
+            if not isinstance(obj, dict):
+                emitter.emit(line)
+                continue
+            etype = obj.get("type")
+            if etype == "stream_event":
+                ev = obj.get("event")
+                if not isinstance(ev, dict):
+                    continue
+                st = ev.get("type")
+                if st == "message_start":
+                    saw_text_delta = False
+                    in_text_block = False
+                elif st == "content_block_start":
+                    cb = ev.get("content_block")
+                    if isinstance(cb, dict) and cb.get("type") == "text":
+                        in_text_block = True
+                        t = cb.get("text")
+                        if isinstance(t, str) and t:
+                            emitter.emit(t)
+                            saw_text_delta = True
+                    else:
+                        in_text_block = False
+                        if isinstance(cb, dict) and cb.get("type") in ("tool_use", "server_tool_use"):
+                            emitter.boundary()
+                elif st == "content_block_delta":
+                    delta = ev.get("delta")
+                    if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                        t = delta.get("text")
+                        if isinstance(t, str) and t:
+                            emitter.emit(t)
+                            saw_text_delta = True
+                elif st == "content_block_stop":
+                    if in_text_block:
+                        emitter.boundary()
+                        in_text_block = False
+                elif st == "message_stop":
+                    emitter.boundary()
+                    in_text_block = False
+            elif etype == "assistant":
+                msg = obj.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(content, list):
+                    has_text = False
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        btype = block.get("type")
+                        if btype == "text":
+                            t = block.get("text")
+                            if isinstance(t, str) and t:
+                                has_text = True
+                                if obj.get("error") or msg.get("model") == "<synthetic>":
+                                    err_f.write(t + "\n")
+                                elif not saw_text_delta:
+                                    emitter.emit(t)
+                                    emitter.boundary()
+                        elif btype in ("tool_use", "server_tool_use"):
+                            emitter.boundary()
+                    if has_text:
+                        saw_text_delta = False
+            elif etype == "user":
+                emitter.boundary()
+                saw_text_delta = False
+            elif etype == "result":
+                res = obj.get("result")
+                if isinstance(res, str) and res:
+                    if obj.get("is_error"):
+                        err_f.write(res + "\n")
+                        err_f.flush()
+                    elif not emitter.emitted:
+                        emitter.emit(res)
+        emitter.finish()
+
+main()
+' "$ADAPTER_DIR" "$raw_path" "$text_path" "$err_path"
+}
+
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
 
-  local session_id status provider_output provider_error output_format text_out accounts_py
+  local session_id status provider_output provider_error output_format text_out accounts_py result_err="" streaming=0
   local -a args
-  output_format=text
-  claude_api_cli && output_format=json
-  args=(-p --output-format "$output_format")
+  if jamsession_json_streaming && command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    streaming=1
+    output_format=stream-json
+    args=(-p --output-format stream-json --verbose --include-partial-messages)
+  else
+    output_format=text
+    claude_api_cli && output_format=json
+    args=(-p --output-format "$output_format")
+  fi
   [ "$JAMSESSION_MODEL" = default ] || args+=(--model "$(claude_model_id "$JAMSESSION_MODEL")")
   case "$JAMSESSION_EFFORT" in
     default) ;;
@@ -154,29 +269,53 @@ run_agent() {
   provider_output="$JAMSESSION_TEMP_DIR/claude.stdout"
   provider_error="$JAMSESSION_TEMP_DIR/claude.stderr"
   status=0
-  (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$provider_output" 2>"$provider_error") || status=$?
-  # Login sessions stay on text. An API-key run's JSON carries total_cost_usd;
-  # the reply is the result text, and the cost is added to this month's spend.
-  if [ "$output_format" = json ] && accounts_py="$(claude_accounts_helper)"; then
+  if [ "$streaming" -eq 1 ]; then
     text_out="$JAMSESSION_TEMP_DIR/claude.text"
-    "${JAMSESSION_PYTHON_BIN:-python3}" "$accounts_py" claude-cost \
-      "${JAMSESSION_ACCOUNT_PROVIDER:-claude}" "${JAMSESSION_ACCOUNT_NAME:-}" \
-      "$provider_output" "$text_out" || true
-    [ -f "$text_out" ] && provider_output="$text_out"
+    result_err="$JAMSESSION_TEMP_DIR/claude.result_err"
+    : >"$text_out"
+    : >"$result_err"
+    (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null 2>"$provider_error") \
+      | stream_claude_output "$provider_output" "$text_out" "$result_err"
+    status=${PIPESTATUS[0]}
+    if claude_api_cli && accounts_py="$(claude_accounts_helper)"; then
+      "${JAMSESSION_PYTHON_BIN:-python3}" "$accounts_py" claude-cost \
+        "${JAMSESSION_ACCOUNT_PROVIDER:-claude}" "${JAMSESSION_ACCOUNT_NAME:-}" \
+        "$provider_output" "$JAMSESSION_TEMP_DIR/claude.cost_text" || true
+    fi
+    provider_output="$text_out"
+    cat "$provider_error" >&2
+  else
+    (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$provider_output" 2>"$provider_error") || status=$?
+    # Login sessions stay on text. An API-key run's JSON carries total_cost_usd;
+    # the reply is the result text, and the cost is added to this month's spend.
+    if [ "$output_format" = json ] && accounts_py="$(claude_accounts_helper)"; then
+      text_out="$JAMSESSION_TEMP_DIR/claude.text"
+      "${JAMSESSION_PYTHON_BIN:-python3}" "$accounts_py" claude-cost \
+        "${JAMSESSION_ACCOUNT_PROVIDER:-claude}" "${JAMSESSION_ACCOUNT_NAME:-}" \
+        "$provider_output" "$text_out" || true
+      [ -f "$text_out" ] && provider_output="$text_out"
+    fi
+    cat "$provider_output"
+    cat "$provider_error" >&2
   fi
-  cat "$provider_output"
-  cat "$provider_error" >&2
   # Claude can answer a failed launch with one synthetic line. Never let that
   # pass as a successful turn: the session did no work.
   if [ "$(wc -l <"$provider_output")" -le 1 ] && \
     grep -Eq "^(There.s an issue with the selected model \(|Not logged in · )" "$provider_output"; then
     [ "$status" -ne 0 ] || status=1
     printf 'jamsession_claude: provider unavailable: %s\n' "$(head -n 1 "$provider_output")" >&2
+  elif [ -n "$result_err" ] && [ -s "$result_err" ]; then
+    [ "$status" -ne 0 ] || status=1
+    if grep -Eq "^(There.s an issue with the selected model \(|Not logged in · )" "$result_err"; then
+      printf 'jamsession_claude: provider unavailable: %s\n' "$(head -n 1 "$result_err")" >&2
+    else
+      cat "$result_err" >&2
+    fi
   fi
-  status="$(jamsession_refusal_status "$status" "$provider_output" "$provider_error")"
+  status="$(jamsession_refusal_status "$status" "$provider_output" "$provider_error" ${result_err:+"$result_err"})"
   if [ "$status" -ne 0 ] && [ "$JAMSESSION_MODEL" != default ] && \
     grep -Eqi 'unrecognized_model|issue with the selected model|issue with selected model|model.*(may not exist|not found|unknown|invalid)' \
-      "$provider_output" "$provider_error"; then
+      "$provider_output" "$provider_error" ${result_err:+"$result_err"}; then
     printf '\nAvailable Claude model-picker choices:\n' >&2
     (list_models) >&2 || printf 'Run `jamsession models claude` after checking Claude authentication.\n' >&2
   fi

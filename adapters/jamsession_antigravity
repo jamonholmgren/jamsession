@@ -144,42 +144,87 @@ resolve_model() {
 }
 
 stream_agy_output() {
-  local out_file="$1" session_file="$2" already_printed="${3:-0}"
+  local out_file="$1" session_file="$2" already_printed="${3:-0}" streamed_file="${4:-}" streaming="${5:-0}"
   if command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
     "${JAMSESSION_PYTHON_BIN:-python3}" -u -c '
 import json, sys
 
-out_path, sess_path, printed = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
-session_id = ""
-with open(out_path, "w", encoding="utf-8") as out:
-    for line in sys.stdin:
-        out.write(line)
-        out.flush()
-        if session_id:
-            continue
-        stripped = line.strip()
-        if not stripped.startswith("{"):
-            continue
-        try:
-            obj = json.loads(stripped)
-        except ValueError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        cid = obj.get("conversation_id")
-        if not cid and isinstance(obj.get("result"), dict):
-            cid = obj["result"].get("conversation_id")
-        if not cid and isinstance(obj.get("step_update"), dict):
-            cid = obj["step_update"].get("conversation_id")
-        if isinstance(cid, str) and cid:
-            session_id = cid
-            with open(sess_path, "w", encoding="utf-8") as sf:
-                sf.write(session_id)
-            if not printed:
-                sys.stderr.write(f"session: {session_id}\n")
-                sys.stderr.flush()
-                printed = True
-' "$out_file" "$session_file" "$already_printed"
+sys.path.insert(0, sys.argv.pop(1))
+
+def main():
+    out_path, sess_path = sys.argv[1], sys.argv[2]
+    printed = sys.argv[3] == "1"
+    streamed_path = sys.argv[4]
+    streaming = sys.argv[5] == "1"
+    session_id = ""
+    last_resp_idx = None
+    delta_steps = set()
+
+    st_f = open(streamed_path, "w", encoding="utf-8") if (streaming and streamed_path) else None
+    try:
+        if streaming:
+            from _jamsession_stream import StreamEmitter
+            emitter = StreamEmitter(st_f)
+
+        with open(out_path, "w", encoding="utf-8") as out:
+            for line in sys.stdin:
+                out.write(line)
+                out.flush()
+                if session_id and not streaming:
+                    continue
+                stripped = line.strip()
+                if not stripped.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(stripped)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                if not session_id:
+                    cid = obj.get("conversation_id")
+                    if not cid and isinstance(obj.get("result"), dict):
+                        cid = obj["result"].get("conversation_id")
+                    if not cid and isinstance(obj.get("step_update"), dict):
+                        cid = obj["step_update"].get("conversation_id")
+                    if isinstance(cid, str) and cid:
+                        session_id = cid
+                        with open(sess_path, "w", encoding="utf-8") as sf:
+                            sf.write(session_id)
+                        if not printed:
+                            sys.stderr.write(f"session: {session_id}\n")
+                            sys.stderr.flush()
+                            printed = True
+                if not streaming:
+                    continue
+                if obj.get("event") == "step_update" and isinstance(obj.get("step_update"), dict):
+                    su = obj["step_update"]
+                    stype = su.get("step_type")
+                    sidx = su.get("step_index")
+                    if stype == "agent_response":
+                        if last_resp_idx is not None and sidx != last_resp_idx:
+                            emitter.boundary()
+                        last_resp_idx = sidx
+                        delta = su.get("text_delta")
+                        if isinstance(delta, str) and delta:
+                            emitter.emit(delta)
+                            delta_steps.add(sidx)
+                        elif su.get("state") == "DONE" and sidx not in delta_steps:
+                            t = su.get("text")
+                            if isinstance(t, str) and t:
+                                emitter.emit(t)
+                        if su.get("state") == "DONE":
+                            emitter.boundary()
+                    elif stype and stype != "user_input":
+                        emitter.boundary()
+            if streaming:
+                emitter.finish()
+    finally:
+        if st_f:
+            st_f.close()
+
+main()
+' "$ADAPTER_DIR" "$out_file" "$session_file" "$already_printed" "$streamed_file" "$streaming"
   else
     local line cid="" printed="$already_printed"
     : >"$out_file"
@@ -271,9 +316,10 @@ run_agent() {
   fi
   resolve_model
 
-  local session_id="" status provider_output provider_error session_file resp_file err_file meta_file
-  local result_status="" meta_cid="" total_tokens="" printed_session=0
+  local session_id="" status provider_output provider_error session_file resp_file err_file meta_file streamed_file reply_file
+  local result_status="" meta_cid="" total_tokens="" printed_session=0 streaming=0
   local -a args
+  jamsession_json_streaming && streaming=1
   jamsession_prompt_read_only "Antigravity"
   args=(-p "$JAMSESSION_PROMPT" --output-format stream-json)
   if [ "$JAMSESSION_ACCESS" = edit ]; then
@@ -300,9 +346,10 @@ run_agent() {
   resp_file="$JAMSESSION_TEMP_DIR/antigravity.response"
   err_file="$JAMSESSION_TEMP_DIR/antigravity.error"
   meta_file="$JAMSESSION_TEMP_DIR/antigravity.meta"
+  streamed_file="$JAMSESSION_TEMP_DIR/antigravity.streamed"
   status=0
   (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null 2>"$provider_error") \
-    | stream_agy_output "$provider_output" "$session_file" "$printed_session"
+    | stream_agy_output "$provider_output" "$session_file" "$printed_session" "$streamed_file" "$streaming"
   status="${PIPESTATUS[0]}"
   [ ! -s "$provider_error" ] || cat "$provider_error" >&2
 
@@ -329,7 +376,9 @@ run_agent() {
   fi
 
   if [ "$status" -eq 0 ] && [ "$result_status" = "SUCCESS" ]; then
-    if [ -f "$resp_file" ]; then
+    if [ "$streaming" -eq 1 ] && [ -s "$streamed_file" ]; then
+      [ -s "$resp_file" ] || cp "$streamed_file" "$resp_file"
+    elif [ -f "$resp_file" ]; then
       cat "$resp_file"
     else
       status=1
@@ -344,7 +393,9 @@ run_agent() {
     fi
   fi
 
-  status="$(jamsession_refusal_status "$status" "$resp_file" "$err_file" "$provider_error")"
+  reply_file="$resp_file"
+  [ -s "$reply_file" ] || [ ! -s "$streamed_file" ] || reply_file="$streamed_file"
+  status="$(jamsession_refusal_status "$status" "$reply_file" "$err_file" "$provider_error")"
   if [ -n "$total_tokens" ]; then
     jamsession_session_size "$total_tokens"
   else

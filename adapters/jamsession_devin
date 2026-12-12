@@ -25,7 +25,8 @@ after its next tool call (needs `jamsession hooks install`).
 Devin uses --print for unattended work and resumes its native session IDs.
 New sessions are pre-created over ACP so Desktop files them under Automation
 and their titles carry an [auto] prefix; JAMSESSION_DEVIN_AUTOMATION=0 restores
-the plain launch, and any helper failure falls back to it. Edit mode uses
+the plain launch, and any helper failure falls back to it. Non-ACP new Devin
+runs emit `session:` after the run exits. Edit mode uses
 dangerous permission mode so tool approvals cannot stall the run. Read uses
 normal permission mode and a no-edits instruction, not a write guarantee.
 Use an exact ID from `jamsession models devin`
@@ -217,9 +218,15 @@ run_agent() {
 
   jamsession_make_temp_dir
   status=0
-  (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null \
-    >"$JAMSESSION_TEMP_DIR/out" 2>"$JAMSESSION_TEMP_DIR/err") || status=$?
-  cat "$JAMSESSION_TEMP_DIR/out"
+  if jamsession_streaming; then
+    (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null \
+      2>"$JAMSESSION_TEMP_DIR/err") | tee "$JAMSESSION_TEMP_DIR/out"
+    status=${PIPESTATUS[0]}
+  else
+    (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null \
+      >"$JAMSESSION_TEMP_DIR/out" 2>"$JAMSESSION_TEMP_DIR/err") || status=$?
+    cat "$JAMSESSION_TEMP_DIR/out"
+  fi
   cat "$JAMSESSION_TEMP_DIR/err" >&2
   # Only Devin's own quota failure is remembered; a passing rate limit is not.
   if [ "$status" -ne 0 ] && grep -Eiq -- 'quota|resource[ _-]exhausted|out of (credits|tokens)' \
