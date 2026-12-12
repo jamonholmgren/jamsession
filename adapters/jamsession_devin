@@ -280,7 +280,8 @@ case "${1:-help}" in
       printf 'authentication: ready\n'
     else
       printf 'authentication: unavailable\n' >&2
-      [ -z "$doctor_output" ] || printf '%s\n' "$doctor_output" >&2
+      # The provider can include account metadata in its diagnostic output.
+      printf 'Run devin auth status directly for details.\n' >&2
       exit 1
     fi
     ;;

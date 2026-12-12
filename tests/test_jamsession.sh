@@ -440,7 +440,7 @@ case "${1:-}" in
       logged-out) printf '%s\n' 'Not logged in.' ;;
       malformed) printf '%s\n' 'Failed to load credentials: TOML parse error' >&2 ;;
       network-error)
-        printf '%s\n' 'Logged in (via Devin).'
+        printf '%s\n' 'Logged in (via Devin).' 'Email: example@example.invalid' 'Team: Example'
         printf '%s\n' 'Network error: connection timed out' >&2
         exit 1 ;;
       unexpected) printf '%s\n' 'Logged inside the wrong status output.' ;;
@@ -1393,13 +1393,14 @@ run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" FAKE_DEVIN_AUTH_STATE=mal
   "$ROOT/adapters/jamsession_devin" doctor
 check "Devin doctor fails when credentials are malformed" test "$status" -eq 1
 check "Devin doctor reports malformed credentials as unavailable" contains "$stderr_file" "authentication: unavailable"
-check "Devin doctor preserves the credentials diagnostic" contains "$stderr_file" "Failed to load credentials: TOML parse error"
+check "Devin doctor points to the native status command for details" contains "$stderr_file" "Run devin auth status directly for details."
 
 run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" FAKE_DEVIN_AUTH_STATE=network-error \
   "$ROOT/adapters/jamsession_devin" doctor
 check "Devin doctor fails on a status command error even with a login confirmation" test "$status" -eq 1
 check "Devin doctor reports status command failures as unavailable" contains "$stderr_file" "authentication: unavailable"
-check "Devin doctor preserves the status command diagnostic" contains "$stderr_file" "Network error: connection timed out"
+check "Devin doctor keeps failed authentication diagnostics out of captured output" equals "$stderr_file" $'authentication: unavailable\nRun devin auth status directly for details.'
+check "Devin doctor keeps failed authentication metadata out of stdout" equals "$stdout_file" DEVIN_VERSION
 
 run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" FAKE_DEVIN_AUTH_STATE=unexpected \
   "$ROOT/adapters/jamsession_devin" doctor
