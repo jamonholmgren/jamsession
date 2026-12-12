@@ -433,7 +433,20 @@ cat >"$FAKE_BIN/devin" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
   --version) printf '%s\n' DEVIN_VERSION; exit 0 ;;
-  auth) printf '%s\n' 'Logged in'; exit 0 ;;
+  auth)
+    [ "${2:-}" = status ] || exit 2
+    case "${FAKE_DEVIN_AUTH_STATE:-logged-in}" in
+      logged-in) printf '%s\n' 'Logged in (via Devin).' 'Email: example@example.invalid' 'Team: Example' ;;
+      logged-out) printf '%s\n' 'Not logged in.' ;;
+      malformed) printf '%s\n' 'Failed to load credentials: TOML parse error' >&2 ;;
+      network-error)
+        printf '%s\n' 'Logged in (via Devin).'
+        printf '%s\n' 'Network error: connection timed out' >&2
+        exit 1 ;;
+      unexpected) printf '%s\n' 'Logged inside the wrong status output.' ;;
+      *) exit 2 ;;
+    esac
+    exit 0 ;;
   doctor) printf '%s\n' DEVIN_DOCTOR_OK; exit 0 ;;
   acp)
     [ -z "${FAKE_ACP_FAIL:-}" ] || exit 1
@@ -1364,9 +1377,34 @@ run_command env FAKE_DEVIN_STATE="$DEVIN_STATE" JAMSESSION_DEVIN_BIN="$FAKE_BIN/
   "$ROOT/adapters/jamsession_devin" list 1
 check "Devin lists provider-native sessions" contains "$stdout_file" new-devin-session
 
-run_command env FAKE_DEVIN_STATE="$DEVIN_STATE" JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
+run_command env FAKE_DEVIN_STATE="$DEVIN_STATE" JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" FAKE_DEVIN_AUTH_STATE=logged-in \
   "$ROOT/adapters/jamsession_devin" doctor
 check "Devin doctor checks native authentication" contains "$stdout_file" "authentication: ready"
+check "Devin doctor succeeds when logged in" test "$status" -eq 0
+check "Devin doctor keeps authenticated account metadata out of stdout" equals "$stdout_file" $'DEVIN_VERSION\nauthentication: ready'
+check "Devin doctor is quiet on stderr when logged in" test ! -s "$stderr_file"
+
+run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" FAKE_DEVIN_AUTH_STATE=logged-out \
+  "$ROOT/adapters/jamsession_devin" doctor
+check "Devin doctor fails when logged out despite a successful status command" test "$status" -eq 1
+check "Devin doctor reports sign-out on stderr" contains "$stderr_file" "authentication: unavailable"
+
+run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" FAKE_DEVIN_AUTH_STATE=malformed \
+  "$ROOT/adapters/jamsession_devin" doctor
+check "Devin doctor fails when credentials are malformed" test "$status" -eq 1
+check "Devin doctor reports malformed credentials as unavailable" contains "$stderr_file" "authentication: unavailable"
+check "Devin doctor preserves the credentials diagnostic" contains "$stderr_file" "Failed to load credentials: TOML parse error"
+
+run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" FAKE_DEVIN_AUTH_STATE=network-error \
+  "$ROOT/adapters/jamsession_devin" doctor
+check "Devin doctor fails on a status command error even with a login confirmation" test "$status" -eq 1
+check "Devin doctor reports status command failures as unavailable" contains "$stderr_file" "authentication: unavailable"
+check "Devin doctor preserves the status command diagnostic" contains "$stderr_file" "Network error: connection timed out"
+
+run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" FAKE_DEVIN_AUTH_STATE=unexpected \
+  "$ROOT/adapters/jamsession_devin" doctor
+check "Devin doctor fails when status output only resembles a login confirmation" test "$status" -eq 1
+check "Devin doctor reports unexpected status output as unavailable" contains "$stderr_file" "authentication: unavailable"
 
 # --- Devin automation marking over ACP ---------------------------------------
 FAKE_ACP="$TEMP_ROOT/fake-devin-acp.py"
