@@ -274,10 +274,14 @@ case "${1:-help}" in
   doctor)
     jamsession_require_binary
     "$JAMSESSION_PROVIDER_BIN" --version
-    if "$JAMSESSION_PROVIDER_BIN" auth status >/dev/null 2>&1; then
+    doctor_status=0
+    doctor_output="$("$JAMSESSION_PROVIDER_BIN" auth status 2>&1)" || doctor_status=$?
+    if [ "$doctor_status" -eq 0 ] && printf '%s\n' "$doctor_output" | grep -Eq '^Logged in([[:space:].(]|$)'; then
       printf 'authentication: ready\n'
     else
       printf 'authentication: unavailable\n' >&2
+      # The provider can include account metadata in its diagnostic output.
+      printf 'Run devin auth status directly for details.\n' >&2
       exit 1
     fi
     ;;
