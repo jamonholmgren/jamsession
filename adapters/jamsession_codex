@@ -106,6 +106,105 @@ for m in json.load(sys.stdin).get("models", []):
 ' || jamsession_die "could not parse 'codex debug models' output"
 }
 
+stream_codex_output() {
+  local events_path="$1" streamed_path="$2"
+  "${JAMSESSION_PYTHON_BIN:-python3}" -u -c '
+import json, sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from _jamsession_stream import StreamEmitter
+
+def item_text(item):
+    t = item.get("text")
+    if isinstance(t, str):
+        return t
+    content = item.get("content")
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") in ("text", "output_text"):
+                bt = block.get("text")
+                if isinstance(bt, str):
+                    parts.append(bt)
+        return "".join(parts)
+    return ""
+
+def main():
+    events_path, streamed_path = sys.argv[1:3]
+    printed_session = False
+    saw_delta = False
+    delta_ids = set()
+
+    with open(events_path, "w", encoding="utf-8") as ev_f, \
+         open(streamed_path, "w", encoding="utf-8") as st_f:
+        emitter = StreamEmitter(st_f)
+
+        for line in sys.stdin:
+            ev_f.write(line)
+            ev_f.flush()
+            stripped = line.strip()
+            if not stripped.startswith("{"):
+                continue
+            try:
+                obj = json.loads(stripped)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            etype = obj.get("type")
+            if etype == "thread.started" and not printed_session:
+                tid = obj.get("thread_id")
+                if isinstance(tid, str) and tid:
+                    sys.stderr.write(f"session: {tid}\n")
+                    sys.stderr.flush()
+                    printed_session = True
+            elif etype in ("item.agent_message.delta", "item.agentMessage.delta", "agent_message.delta", "item.delta"):
+                itype = obj.get("item_type")
+                if itype and itype not in ("agent_message", "agentMessage"):
+                    continue
+                if obj.get("phase") == "commentary":
+                    continue
+                delta = obj.get("delta")
+                text = ""
+                if isinstance(delta, str):
+                    text = delta
+                elif isinstance(delta, dict) and delta.get("type") in (None, "text", "text_delta", "output_text_delta"):
+                    dt = delta.get("text")
+                    if isinstance(dt, str):
+                        text = dt
+                if text:
+                    emitter.emit(text)
+                    saw_delta = True
+                    iid = obj.get("item_id") or obj.get("itemId")
+                    if iid:
+                        delta_ids.add(iid)
+            elif etype == "item.started":
+                item = obj.get("item")
+                if isinstance(item, dict) and item.get("type") not in ("agent_message", "agentMessage"):
+                    emitter.boundary()
+            elif etype == "item.completed":
+                item = obj.get("item")
+                if not isinstance(item, dict):
+                    continue
+                itype = item.get("type")
+                if itype in ("agent_message", "agentMessage"):
+                    iid = item.get("id") or obj.get("item_id")
+                    already = (iid and iid in delta_ids) or saw_delta
+                    if not already:
+                        text = item_text(item)
+                        if text:
+                            emitter.emit(text)
+                    emitter.boundary()
+                    saw_delta = False
+                else:
+                    emitter.boundary()
+                    saw_delta = False
+        emitter.finish()
+
+main()
+' "$ADAPTER_DIR" "$events_path" "$streamed_path"
+}
+
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
@@ -139,9 +238,12 @@ run_agent() {
     local python_bin="${JAMSESSION_PYTHON_BIN:-python3}" control_status=0
     command -v "$python_bin" >/dev/null 2>&1 || jamsession_die "Codex control resume needs system Python 3"
     export JAMSESSION_CODEX_CONTROL_SOCKET JAMSESSION_CWD
-    printf '%s' "$JAMSESSION_PROMPT" | "$python_bin" "$ADAPTER_DIR/_jamsession_codex_control.py" \
-      "$JAMSESSION_PROVIDER_BIN" run "$JAMSESSION_SESSION" "$JAMSESSION_MODEL" \
-      "$JAMSESSION_EFFORT" "$JAMSESSION_ACCESS" || control_status=$?
+    printf '%s' "$JAMSESSION_PROMPT" | (
+      if jamsession_json_streaming; then export JAMSESSION_STREAM=1; fi
+      exec "$python_bin" "$ADAPTER_DIR/_jamsession_codex_control.py" \
+        "$JAMSESSION_PROVIDER_BIN" run "$JAMSESSION_SESSION" "$JAMSESSION_MODEL" \
+        "$JAMSESSION_EFFORT" "$JAMSESSION_ACCESS"
+    ) || control_status=$?
     if [ "$control_status" -eq 4 ]; then
       queue_busy_run
       return $?
@@ -154,13 +256,14 @@ run_agent() {
     printf 'delivery: control server unavailable; using guarded native CLI resume\n' >&2
   fi
 
-  local temp_events temp_last temp_error status session_id line
+  local temp_events temp_last temp_error temp_streamed status session_id line streaming=0 reply_file
   local -a command_args
   jamsession_make_temp_dir
   temp_events="$JAMSESSION_TEMP_DIR/events"
   temp_last="$JAMSESSION_TEMP_DIR/last"
   temp_error="$JAMSESSION_TEMP_DIR/error"
-  : >"$temp_events"; : >"$temp_last"; : >"$temp_error"
+  temp_streamed="$JAMSESSION_TEMP_DIR/streamed"
+  : >"$temp_events"; : >"$temp_last"; : >"$temp_error"; : >"$temp_streamed"
 
   if [ "$JAMSESSION_SESSION" = new ]; then
     command_args=(exec --strict-config --json --skip-git-repo-check -C "$JAMSESSION_CWD" -o "$temp_last")
@@ -193,21 +296,28 @@ run_agent() {
   fi
 
   status=0
-  # Retain native events for the existing failure guards, but publish the native
-  # thread.started identity immediately, before a caller timeout can end us.
-  # Exec's turn.started event has no turn ID; never manufacture one.
-  local type_field='[[:space:]]*"type"[[:space:]]*:[[:space:]]*"thread.started"[[:space:]]*'
-  local id_field='[[:space:]]*"thread_id"[[:space:]]*:[[:space:]]*"([^"\\]+)"[[:space:]]*'
-  local event_forward="^[[:space:]]*\{$type_field,$id_field\}[[:space:]]*$"
-  local event_reverse="^[[:space:]]*\{$id_field,$type_field\}[[:space:]]*$"
-  (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${command_args[@]}" </dev/null 2>"$temp_error") |
-    while IFS= read -r line || [ -n "$line" ]; do
-      printf '%s\n' "$line" >>"$temp_events"
-      if [[ "$line" =~ $event_forward ]] || [[ "$line" =~ $event_reverse ]]; then
-        jamsession_session "${BASH_REMATCH[1]}"
-      fi
-    done
-  status=${PIPESTATUS[0]}
+  if jamsession_json_streaming && command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    streaming=1
+    (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${command_args[@]}" </dev/null 2>"$temp_error") \
+      | stream_codex_output "$temp_events" "$temp_streamed"
+    status=${PIPESTATUS[0]}
+  else
+    # Retain native events for the existing failure guards, but publish the native
+    # thread.started identity immediately, before a caller timeout can end us.
+    # Exec's turn.started event has no turn ID; never manufacture one.
+    local type_field='[[:space:]]*"type"[[:space:]]*:[[:space:]]*"thread.started"[[:space:]]*'
+    local id_field='[[:space:]]*"thread_id"[[:space:]]*:[[:space:]]*"([^"\\]+)"[[:space:]]*'
+    local event_forward="^[[:space:]]*\{$type_field,$id_field\}[[:space:]]*$"
+    local event_reverse="^[[:space:]]*\{$id_field,$type_field\}[[:space:]]*$"
+    (cd "$JAMSESSION_CWD" && "$JAMSESSION_PROVIDER_BIN" "${command_args[@]}" </dev/null 2>"$temp_error") |
+      while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line" >>"$temp_events"
+        if [[ "$line" =~ $event_forward ]] || [[ "$line" =~ $event_reverse ]]; then
+          jamsession_session "${BASH_REMATCH[1]}"
+        fi
+      done
+    status=${PIPESTATUS[0]}
+  fi
   if [ "$status" -ne 0 ] && [ "$JAMSESSION_SESSION" != new ] && \
     [ ! -s "$temp_events" ] && [ ! -s "$temp_last" ] && \
     grep -Fxq "Error: thread/resume: thread/resume failed: thread $JAMSESSION_SESSION already has an active writer (code -32600)" "$temp_error"; then
@@ -226,14 +336,17 @@ run_agent() {
     printf 'jamsession_codex: provider returned no session identifier\n' >&2
   fi
 
-  if [ -s "$temp_last" ]; then
+  reply_file="$temp_last"
+  if [ "$streaming" -eq 1 ] && [ -s "$temp_streamed" ]; then
+    reply_file="$temp_streamed"
+  elif [ -s "$temp_last" ]; then
     cat "$temp_last"
     printf '\n'
   elif [ "$status" -ne 0 ] && [ -s "$temp_events" ]; then
     cat "$temp_events" >&2
   fi
   grep -E '"type"[[:space:]]*:[[:space:]]*"(error|turn\.failed)"' "$temp_events" >"$JAMSESSION_TEMP_DIR/failures" || true
-  status="$(jamsession_refusal_status "$status" "$temp_last" "$temp_error" "$JAMSESSION_TEMP_DIR/failures")"
+  status="$(jamsession_refusal_status "$status" "$reply_file" "$temp_error" "$JAMSESSION_TEMP_DIR/failures")"
   [ -z "$session_id" ] || session_size "$session_id"
   exit "$status"
 }

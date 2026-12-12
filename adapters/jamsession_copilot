@@ -50,12 +50,87 @@ session_size() {
   jamsession_session_size "${tokens#*:}"
 }
 
+stream_copilot_output() {
+  local raw_path="$1" text_path="$2" err_path="$3"
+  "${JAMSESSION_PYTHON_BIN:-python3}" -u -c '
+import json, sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from _jamsession_stream import StreamEmitter
+
+def main():
+    raw_path, text_path, err_path = sys.argv[1:4]
+    saw_delta = False
+    delta_ids = set()
+
+    with open(raw_path, "w", encoding="utf-8") as raw_f, \
+         open(text_path, "w", encoding="utf-8") as text_f, \
+         open(err_path, "w", encoding="utf-8") as err_f:
+        emitter = StreamEmitter(text_f)
+
+        for line in sys.stdin:
+            raw_f.write(line)
+            raw_f.flush()
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if not stripped.startswith("{"):
+                emitter.emit(line)
+                continue
+            try:
+                obj = json.loads(stripped)
+            except ValueError:
+                emitter.emit(line)
+                continue
+            if not isinstance(obj, dict):
+                emitter.emit(line)
+                continue
+            etype = obj.get("type")
+            data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+            if etype == "assistant.message_delta":
+                delta = data.get("deltaContent")
+                if not isinstance(delta, str):
+                    delta = data.get("delta") if isinstance(data.get("delta"), str) else data.get("text")
+                if isinstance(delta, str) and delta:
+                    emitter.emit(delta)
+                    saw_delta = True
+                    mid = data.get("messageId")
+                    if mid:
+                        delta_ids.add(mid)
+            elif etype == "assistant.message":
+                mid = data.get("messageId")
+                already = (mid and mid in delta_ids) or saw_delta
+                content = data.get("content")
+                if not isinstance(content, str):
+                    content = data.get("text")
+                if not already and isinstance(content, str) and content:
+                    emitter.emit(content)
+                emitter.boundary()
+                saw_delta = False
+            elif etype in ("assistant.reasoning_delta", "assistant.reasoning"):
+                continue
+            elif etype in ("tool.execution_start", "tool.execution_complete", "assistant.turn_end"):
+                emitter.boundary()
+                saw_delta = False
+            elif etype in ("session.error", "error"):
+                msg = data.get("message") or obj.get("message") or obj.get("error")
+                if isinstance(msg, dict):
+                    msg = json.dumps(msg)
+                if isinstance(msg, str) and msg:
+                    err_f.write(msg + "\n")
+                    err_f.flush()
+        emitter.finish()
+
+main()
+' "$ADAPTER_DIR" "$raw_path" "$text_path" "$err_path"
+}
+
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
   jamsession_prompt_read_only "Copilot"
 
-  local session_id status
+  local session_id status stream_err=""
   local -a args
   args=(-p "$JAMSESSION_PROMPT" --silent --no-color -C "$JAMSESSION_CWD")
   [ "$JAMSESSION_ACCESS" != edit ] || args+=(--allow-all-tools)
@@ -82,10 +157,24 @@ run_agent() {
   jamsession_session "$session_id"
   jamsession_make_temp_dir
   status=0
-  "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$JAMSESSION_TEMP_DIR/out" 2>"$JAMSESSION_TEMP_DIR/err" || status=$?
-  cat "$JAMSESSION_TEMP_DIR/out"
+  if jamsession_json_streaming; then
+    if command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+      args+=(--output-format json --stream on)
+      stream_err="$JAMSESSION_TEMP_DIR/stream_err"
+      "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null 2>"$JAMSESSION_TEMP_DIR/err" \
+        | stream_copilot_output "$JAMSESSION_TEMP_DIR/stream" "$JAMSESSION_TEMP_DIR/out" "$stream_err"
+      status=${PIPESTATUS[0]}
+    else
+      args+=(--stream on)
+      "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null 2>"$JAMSESSION_TEMP_DIR/err" | tee "$JAMSESSION_TEMP_DIR/out"
+      status=${PIPESTATUS[0]}
+    fi
+  else
+    "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$JAMSESSION_TEMP_DIR/out" 2>"$JAMSESSION_TEMP_DIR/err" || status=$?
+    cat "$JAMSESSION_TEMP_DIR/out"
+  fi
   cat "$JAMSESSION_TEMP_DIR/err" >&2
-  status="$(jamsession_refusal_status "$status" "$JAMSESSION_TEMP_DIR/out" "$JAMSESSION_TEMP_DIR/err")"
+  status="$(jamsession_refusal_status "$status" "$JAMSESSION_TEMP_DIR/out" "$JAMSESSION_TEMP_DIR/err" ${stream_err:+"$stream_err"})"
   session_size "$session_id"
   exit "$status"
 }

@@ -18,6 +18,19 @@ jamsession_adapter_setup() {
   fi
   JAMSESSION_CWD="${JAMSESSION_CWD:-$PWD}"
   unset JAMSESSION_PROMPT_LITERAL
+  JAMSESSION_STREAM_ACTIVE="${JAMSESSION_STREAM:-0}"
+  # An explicit CLI --stream flag wins over JAMSESSION_STREAM in jamsession.conf.
+  [ "${JAMSESSION_STREAM_CLI:-0}" != 1 ] || JAMSESSION_STREAM_ACTIVE=1
+  export -n JAMSESSION_STREAM_ACTIVE
+  unset JAMSESSION_STREAM JAMSESSION_STREAM_CLI
+}
+
+jamsession_streaming() {
+  [ "$JAMSESSION_STREAM_ACTIVE" = 1 ]
+}
+
+jamsession_json_streaming() {
+  jamsession_streaming && [ -f "$ADAPTER_DIR/_jamsession_stream.py" ]
 }
 
 # A named account's env wins over jamsession.conf, and credentials the launcher
@@ -219,6 +232,7 @@ jamsession_resume_message() {
   # Bash dynamic scope marks only this internal call's already-decoded text.
   # Do not reinterpret a literal dash or strip literal trailing newlines.
   local JAMSESSION_PROMPT_LITERAL=1
+  local JAMSESSION_STREAM_ACTIVE=0
   run_agent "$JAMSESSION_MESSAGE_SESSION" "$JAMSESSION_MESSAGE_MODEL" \
     "$JAMSESSION_MESSAGE_EFFORT" "$JAMSESSION_MESSAGE_ACCESS" "$JAMSESSION_PROMPT"
 }

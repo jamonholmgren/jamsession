@@ -381,6 +381,14 @@ def join_thread(client, session, subscribe=False, require_idle=False):
 
 
 def resume_run(binary, session, prompt, model, effort, access):
+    emitter = None
+    adapter_dir = os.path.dirname(os.path.abspath(__file__))
+    if os.environ.pop("JAMSESSION_STREAM", None) == "1" and os.path.isfile(
+        os.path.join(adapter_dir, "_jamsession_stream.py")
+    ):
+        sys.path.insert(0, adapter_dir)
+        from _jamsession_stream import StreamEmitter
+        emitter = StreamEmitter()
     client = connect_control(binary)
     try:
         thread = join_thread(client, session, subscribe=True, require_idle=True)
@@ -402,6 +410,9 @@ def resume_run(binary, session, prompt, model, effort, access):
         print("turn: " + turn["id"], file=sys.stderr, flush=True)
         print("delivery: started; waiting for the turn result", file=sys.stderr, flush=True)
         final_text = ""
+        saw_delta = False
+        delta_items = set()
+
         while True:
             client.deadline = time.monotonic() + 3600
             event = client.events.pop(0) if client.events else client.receive()
@@ -412,13 +423,33 @@ def resume_run(binary, session, prompt, model, effort, access):
                 }})
             if params.get("threadId") != session or params.get("turnId", params.get("turn", {}).get("id")) != turn["id"]:
                 continue
-            if event.get("method") == "item/completed":
+            method = event.get("method")
+            if emitter and method == "item/agentMessage/delta":
+                delta = params.get("delta")
+                if isinstance(delta, str) and delta and params.get("phase") != "commentary":
+                    emitter.emit(delta)
+                    saw_delta = True
+                    item_id = params.get("itemId") or params.get("item_id")
+                    if item_id:
+                        delta_items.add(item_id)
+            elif method == "item/completed":
                 item = params.get("item", {})
-                if item.get("type") == "agentMessage" and item.get("phase") != "commentary":
-                    final_text = item.get("text", "")
-            if event.get("method") == "turn/completed":
+                item_type = item.get("type")
+                if item_type == "agentMessage" and item.get("phase") != "commentary":
+                    text = item.get("text", "")
+                    final_text = text
+                    if emitter:
+                        item_id = item.get("id") or params.get("itemId")
+                        if not ((item_id and item_id in delta_items) or saw_delta) and text:
+                            emitter.emit(text)
+                if emitter:
+                    emitter.boundary()
+                    saw_delta = False
+            elif method == "turn/completed":
                 completed = params["turn"]
-                if final_text:
+                if emitter:
+                    emitter.finish()
+                elif final_text:
                     print(final_text)
                 if completed["status"] != "completed":
                     raise ControlError("Codex turn " + completed["status"] + ": " + str(completed.get("error")))

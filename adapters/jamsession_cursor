@@ -165,6 +165,9 @@ run_agent() {
   args+=("$JAMSESSION_PROMPT")
 
   jamsession_session "$session_id"
+  if jamsession_streaming; then
+    printf 'warning: cursor does not support streaming; outputting at end\n' >&2
+  fi
   jamsession_make_temp_dir
   status=0
   # Cursor is asked for JSON and parsed here on purpose. Live testing showed its

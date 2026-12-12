@@ -113,11 +113,18 @@ class Peer(socketserver.BaseRequestHandler):
                         return
                     if self.server.scenario == "stalled":
                         continue
-                    self.send({"method": "item/completed", "params": {
-                        "threadId": "fixture", "turnId": "t1", "item": {
-                            "type": "agentMessage", "phase": "final_answer", "text": "CONTROL_RESULT",
-                        },
-                    }})
+                    if self.server.stream_events is not None:
+                        for ev in self.server.stream_events:
+                            if ev == "WAIT_GATE":
+                                self.server.stream_gate.wait(timeout=5)
+                            else:
+                                self.send(ev)
+                    else:
+                        self.send({"method": "item/completed", "params": {
+                            "threadId": "fixture", "turnId": "t1", "item": {
+                                "type": "agentMessage", "phase": "final_answer", "text": "CONTROL_RESULT",
+                            },
+                        }})
                     self.send({"method": "turn/completed", "params": {
                         "threadId": "fixture", "turn": {"id": "t1", "status": "completed"},
                     }})
@@ -144,6 +151,8 @@ class Fixture(socketserver.ThreadingUnixStreamServer):
         self.calls = []
         self.scenario = scenario
         self.resume_overrides = {}
+        self.stream_events = None
+        self.stream_gate = threading.Event()
         self.list_pages = [{"data": [], "nextCursor": None}]
         self.list_error_page = None
         self.rollout = str(Path(path).with_suffix(".jsonl"))
@@ -176,6 +185,7 @@ class ControlTests(unittest.TestCase):
         binary = self.path / "codex"
         binary.write_text("#!" + sys.executable + "\nimport os,json,sys\nfrom pathlib import Path\n"
                           "with open(os.environ['FAKE_LOG'],'a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\n"
+                          "assert 'JAMSESSION_STREAM' not in os.environ and 'JAMSESSION_STREAM_CLI' not in os.environ\n"
                           "if sys.argv[1:4]==['app-server','daemon','version']:\n"
                           " if os.environ.get('FAKE_VERSION_FAILS') and not Path(os.environ['FAKE_DAEMON_MARKER']).exists(): print('Error: failed to connect',file=sys.stderr);sys.exit(1)\n"
                           " print(json.dumps({'status':'running' if Path(os.environ['FAKE_DAEMON_MARKER']).exists() else 'stopped','socketPath':os.environ['FAKE_DAEMON_SOCKET']}));sys.exit(0)\n"
@@ -199,7 +209,8 @@ class ControlTests(unittest.TestCase):
                         JAMSESSION_CWD=str(self.path), JAMSESSION_CODEX_CONTROL_SOCKET=str(self.path / "control.sock"),
                         JAMSESSION_PYTHON_BIN=sys.executable, JAMSESSION_CODEX_SANDBOX="on",
                         FAKE_LOG=str(self.path / "cli-calls"))
-        for key in ("JAMSESSION_HOME", "JAMSESSION_ADAPTER_DIR", "JAMSESSION_PROMPT_LITERAL"):
+        for key in ("JAMSESSION_HOME", "JAMSESSION_ADAPTER_DIR", "JAMSESSION_PROMPT_LITERAL",
+                    "JAMSESSION_STREAM", "JAMSESSION_STREAM_CLI"):
             self.env.pop(key, None)
 
     def tearDown(self):
@@ -820,6 +831,105 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(desktop.returncode, 0, desktop.stderr)
         self.assertEqual(json.loads((self.path / "cli-calls").read_text()),
                          ["queue", "--thread", "fixture", "--message", "hello desktop"])
+
+    def test_control_streaming_emits_deltas_live_without_duplication(self):
+        self.peer.stream_events = [
+            {"method": "item/agentMessage/delta", "params": {
+                "threadId": "fixture", "turnId": "t1", "itemId": "c1", "phase": "commentary", "delta": "HIDDEN_COMMENTARY",
+            }},
+            {"method": "item/agentMessage/delta", "params": {
+                "threadId": "fixture", "turnId": "t1", "itemId": "m1", "delta": "First ",
+            }},
+            {"method": "item/agentMessage/delta", "params": {
+                "threadId": "fixture", "turnId": "t1", "itemId": "m1", "delta": "part.\n",
+            }},
+            "WAIT_GATE",
+            {"method": "item/completed", "params": {
+                "threadId": "fixture", "turnId": "t1", "item": {
+                    "id": "m1", "type": "agentMessage", "phase": "final_answer", "text": "First part.\n",
+                },
+            }},
+            {"method": "item/completed", "params": {
+                "threadId": "fixture", "turnId": "t1", "item": {
+                    "id": "t_tool", "type": "commandExecution", "text": "TOOL_TRACE",
+                },
+            }},
+            {"method": "item/completed", "params": {
+                "threadId": "fixture", "turnId": "t1", "item": {
+                    "id": "m2", "type": "agentMessage", "phase": "final_answer", "text": "Second part.",
+                },
+            }},
+        ]
+        proc = subprocess.Popen(
+            [str(ROOT / "jamsession"), "run", "--stream", "codex", "fixture", "model", "high", "read", "stream please"],
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            first_line = proc.stdout.readline()
+            self.assertEqual(first_line, "First part.\n")
+            self.assertIsNone(proc.poll(), "streamed delta should arrive before turn/completed")
+            self.peer.stream_gate.set()
+            rest, stderr = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, stderr)
+            self.assertEqual(rest, "\nSecond part.\n")
+            self.assertNotIn("HIDDEN_COMMENTARY", first_line + rest)
+            self.assertNotIn("TOOL_TRACE", first_line + rest)
+        finally:
+            self.peer.stream_gate.set()
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+    def test_control_streaming_without_deltas_emits_item_completed_once(self):
+        self.peer.stream_events = [
+            {"method": "item/completed", "params": {
+                "threadId": "fixture", "turnId": "t1", "item": {
+                    "id": "c1", "type": "agentMessage", "phase": "commentary", "text": "SKIP_ME",
+                },
+            }},
+            {"method": "item/completed", "params": {
+                "threadId": "fixture", "turnId": "t1", "item": {
+                    "id": "m1", "type": "agentMessage", "phase": "final_answer", "text": "FINAL_ONLY",
+                },
+            }},
+        ]
+        result = self.cli("run", "--stream", "codex", "fixture", "model", "high", "read", "continue")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "FINAL_ONLY\n")
+
+    def test_commentary_completion_separates_the_final_message(self):
+        turn = {"threadId": "fixture", "turnId": "t1"}
+        for final_has_delta in (True, False):
+            with self.subTest(final_has_delta=final_has_delta):
+                self.peer.stream_events = [
+                    {"method": "item/agentMessage/delta", "params": {**turn, "itemId": "c1", "delta": "Checking."}},
+                    {"method": "item/completed", "params": {**turn, "item": {
+                        "id": "c1", "type": "agentMessage", "phase": "commentary", "text": "Checking.",
+                    }}},
+                ]
+                if final_has_delta:
+                    self.peer.stream_events.append({"method": "item/agentMessage/delta", "params": {
+                        **turn, "itemId": "m1", "delta": "Done.",
+                    }})
+                self.peer.stream_events.append({"method": "item/completed", "params": {**turn, "item": {
+                    "id": "m1", "type": "agentMessage", "phase": "final_answer", "text": "Done.",
+                }}})
+                result = self.cli("run", "--stream", "codex", "fixture", "model", "high", "read", "continue")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "Checking.\n\nDone.\n")
+
+    def test_streaming_control_starts_daemon_without_stream_flags(self):
+        self.env.pop("JAMSESSION_CODEX_CONTROL_SOCKET")
+        endpoint = self.path / ".codex/app-server-control/app-server-control.sock"
+        endpoint.parent.mkdir(parents=True)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
+            stale.bind(str(endpoint))
+        self.env.update(FAKE_DAEMON_MARKER=str(self.path / "daemon-started"),
+                        FAKE_DAEMON_SOCKET=str(self.path / "control.sock"))
+        result = self.cli("run", "--stream", "codex", "fixture", "model", "high", "read", "continue")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.path / "daemon-started").exists())
+        self.assertEqual(result.stdout, "CONTROL_RESULT\n")
 
 
 if __name__ == "__main__":

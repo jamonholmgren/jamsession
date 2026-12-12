@@ -117,6 +117,48 @@ if reply:
 ' "$1"
 }
 
+stream_grok_output() {
+  local raw_path="$1" out_path="$2"
+  "${JAMSESSION_PYTHON_BIN:-python3}" -u -c '
+import json, sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from _jamsession_stream import StreamEmitter
+
+def main():
+    raw_path, out_path = sys.argv[1:3]
+
+    with open(raw_path, "w", encoding="utf-8") as raw_f, \
+         open(out_path, "w", encoding="utf-8") as out_f:
+        emitter = StreamEmitter(out_f)
+
+        for line in sys.stdin:
+            raw_f.write(line)
+            raw_f.flush()
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                event = json.loads(stripped)
+            except ValueError:
+                emitter.emit(line)
+                continue
+            if not isinstance(event, dict):
+                emitter.emit(line)
+                continue
+            etype = event.get("type")
+            if etype == "text":
+                t = event.get("data")
+                if isinstance(t, str) and t:
+                    emitter.emit(t)
+            elif etype in ("tool_call", "tool_result", "tool_use"):
+                emitter.boundary()
+        emitter.finish()
+
+main()
+' "$ADAPTER_DIR" "$raw_path" "$out_path"
+}
+
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
@@ -155,9 +197,15 @@ run_agent() {
   jamsession_session "$session_id"
   jamsession_make_temp_dir
   status=0
-  "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$JAMSESSION_TEMP_DIR/stream" 2>"$JAMSESSION_TEMP_DIR/err" || status=$?
-  final_reply "$JAMSESSION_TEMP_DIR/stream" >"$JAMSESSION_TEMP_DIR/out"
-  cat "$JAMSESSION_TEMP_DIR/out"
+  if jamsession_json_streaming && command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1; then
+    "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null 2>"$JAMSESSION_TEMP_DIR/err" \
+      | stream_grok_output "$JAMSESSION_TEMP_DIR/stream" "$JAMSESSION_TEMP_DIR/out"
+    status=${PIPESTATUS[0]}
+  else
+    "$JAMSESSION_PROVIDER_BIN" "${args[@]}" </dev/null >"$JAMSESSION_TEMP_DIR/stream" 2>"$JAMSESSION_TEMP_DIR/err" || status=$?
+    final_reply "$JAMSESSION_TEMP_DIR/stream" >"$JAMSESSION_TEMP_DIR/out"
+    cat "$JAMSESSION_TEMP_DIR/out"
+  fi
   cat "$JAMSESSION_TEMP_DIR/err" >&2
   status="$(jamsession_refusal_status "$status" "$JAMSESSION_TEMP_DIR/out" "$JAMSESSION_TEMP_DIR/err" "$JAMSESSION_TEMP_DIR/stream")"
   if [ "$status" -ne 0 ] && { grep -Eiq -- "$GROK_NO_CREDIT" "$JAMSESSION_TEMP_DIR/err" ||
