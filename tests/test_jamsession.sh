@@ -1340,7 +1340,7 @@ run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
 check "after an hour Devin is tried again and success clears the memory" \
   sh -c "[ $status -eq 0 ] && [ ! -e '$JAMSESSION_DEVIN_EXHAUSTED_DIR/devin-exhausted-grok-4.6' ]"
 
-rm -f "$LOG"
+rm -f "$LOG" "$DEVIN_STATE"
 run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
   JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
   "$ROOT/adapters/jamsession_devin" run new grok-4.6 high read prompt
@@ -1636,6 +1636,7 @@ check "Antigravity accepts prompt-only read" test "$status" -eq 0
 check "Antigravity passes the no-edits instruction" contains "$LOG" "Do not modify, create, delete"
 check "Antigravity warns no edits cannot be guaranteed" contains "$stderr_file" "Antigravity cannot guarantee no edits; the agent has been instructed not to make edits"
 check "Antigravity read does not skip permissions" sh -c "! grep -Fq -- '--dangerously-skip-permissions' '$LOG'"
+rm -f "$LOG"
 run_command env FAKE_LOG="$LOG" JAMSESSION_ANTIGRAVITY_BIN="$FAKE_BIN/agy" "$ROOT/jamsession" run agy new nonexistent high edit prompt
 check "Antigravity validates against the live model catalog" test "$status" -eq 2
 check "Antigravity rejected model prints available models" contains "$stderr_file" 'Available Antigravity models:'
