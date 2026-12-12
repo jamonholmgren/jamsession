@@ -400,8 +400,8 @@ class FailoverRunTests(unittest.TestCase):
                 mock.patch.object(failover.accounts, "min_usage_for", return_value=None):
             opus = failover.Candidate("antigravity", "opus@latest", "medium")
             neon = failover.Candidate("antigravity", "neon@latest", "medium")
-            self.assertEqual(failover.skip_reason(opus, "edit", usage, 10), "")
-            self.assertIn("usage 5% left", failover.skip_reason(neon, "edit", usage, 10))
+            self.assertEqual(failover.skip_reason(opus, usage, 10), "")
+            self.assertIn("usage 5% left", failover.skip_reason(neon, usage, 10))
 
     def test_every_refusal_exits_75_without_printing_a_refusal_as_the_answer(self):
         plan = {name: [REFUSAL, "limit reached"] for name in ("claude", "devin", "codex", "antigravity")}
@@ -424,20 +424,20 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual([call[1] for call in calls], ["codex"])
 
-    def test_read_runs_skip_edit_only_harnesses(self):
+    def test_read_runs_can_fail_over_to_devin_without_widening_access(self):
         reply, calls = self.run_helper({"claude": [REFUSAL, ""]},
                                        "run", "claude", "new", "claude-opus-5-5", "medium", "read", "look")
-        self.assertNotIn("devin", [call[1] for call in calls])
         self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual([call[1] for call in calls[:2]], ["claude", "devin"])
+        self.assertEqual(calls[1][5], "read")
 
-    def test_a_read_run_on_antigravity_uses_edit_with_a_no_writes_line(self):
+    def test_routed_read_leaves_no_edits_instruction_to_the_adapter(self):
         reply, calls = self.run_helper({}, "run", "antigravity", "new", "gemini-4-neon", "medium", "read", "look")
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(calls[0][1], "antigravity")
-        self.assertEqual(calls[0][5], "edit")
+        self.assertEqual(calls[0][5], "read")
         self.assertEqual(calls[0][6], "-")
-        self.assertTrue(calls[0][-1].startswith("Do not modify"))
-        self.assertTrue(calls[0][-1].endswith("look"))
+        self.assertEqual(calls[0][-1], "look")
 
     def test_a_route_capped_at_a_tier_never_reaches_a_cheaper_one(self):
         self.routes.write_text('[route.night]\ntier = "daily"\neffort = "medium"\nlowest_tier = "efficient"\n')

@@ -88,6 +88,16 @@ jamsession_read_prompt() {
   [ -n "$JAMSESSION_PROMPT" ] || jamsession_die "prompt must not be empty"
 }
 
+# For adapters without an enforced read-only mode. Do not rely on this
+# instruction as a write boundary, and warn on resumes as well as new runs.
+jamsession_prompt_read_only() {
+  [ "$JAMSESSION_ACCESS" = read ] || return 0
+  printf 'warning: %s cannot guarantee no edits; the agent has been instructed not to make edits.\n' "$1" >&2
+  JAMSESSION_PROMPT="Do not modify, create, delete, rename, format, stage, or commit files; do not run state-changing commands. Use read-only inspection and report findings without applying changes.
+
+$JAMSESSION_PROMPT"
+}
+
 jamsession_validate_run() {
   [ $# -eq 5 ] || jamsession_die "run needs <new|session> <model> <effort> <read|edit> <prompt>"
   JAMSESSION_SESSION="$1"

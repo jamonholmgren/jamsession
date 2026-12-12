@@ -20,9 +20,9 @@ before its next model call (needs `jamsession hooks install`).
 Stop the owning process first; ownership cannot be verified. See `jamsession help message` and `jamsession help watch`.
 
 Antigravity edit mode uses accept-edits and dangerously-skip-permissions so the
-non-interactive session executes tool commands without prompt stalls. This
-adapter rejects read mode because the CLI cannot mechanically guarantee no
-writes in headless mode. Gemini aliases (gemini, flash, gemini-3.8-flash)
+non-interactive session executes tool commands without prompt stalls. Read
+keeps normal tool permissions and adds a no-edits instruction, not a write
+guarantee. Gemini aliases (gemini, flash, gemini-3.8-flash)
 select gemini-3.8-flash-<effort>. Any model with effort variants in the live
 `agy models` catalog (gemini-4-neon, gemini-4-neon-high, ...) resolves to
 <base>-<effort>; an existing suffix is replaced, never doubled. xhigh is used
@@ -266,7 +266,6 @@ with open(meta_path, "w", encoding="utf-8") as mf:
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
-  [ "$JAMSESSION_ACCESS" = edit ] || jamsession_die "read access is unsupported because Antigravity CLI cannot guarantee no writes in headless mode"
   if [ "$JAMSESSION_SESSION" != new ]; then
     jamsession_validate_which "$JAMSESSION_SESSION"
   fi
@@ -275,7 +274,12 @@ run_agent() {
   local session_id="" status provider_output provider_error session_file resp_file err_file meta_file
   local result_status="" meta_cid="" total_tokens="" printed_session=0
   local -a args
-  args=(-p "$JAMSESSION_PROMPT" --mode accept-edits --dangerously-skip-permissions --output-format stream-json)
+  jamsession_prompt_read_only "Antigravity"
+  args=(-p "$JAMSESSION_PROMPT" --output-format stream-json)
+  if [ "$JAMSESSION_ACCESS" = edit ]; then
+    args+=(--mode accept-edits --dangerously-skip-permissions)
+    jamsession_hint "Antigravity dangerously-skip-permissions auto-approves tool actions without confirmation."
+  fi
   args+=(--model "$JAMSESSION_MODEL")
   case "$JAMSESSION_EFFORT" in
     default) ;;
@@ -289,7 +293,6 @@ run_agent() {
     printed_session=1
   fi
 
-  jamsession_hint "Antigravity dangerously-skip-permissions auto-approves tool actions without confirmation."
   jamsession_make_temp_dir
   provider_output="$JAMSESSION_TEMP_DIR/antigravity.stdout"
   provider_error="$JAMSESSION_TEMP_DIR/antigravity.stderr"

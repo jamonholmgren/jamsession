@@ -20,9 +20,9 @@ after its next tool call (needs `jamsession hooks install`).
 Stop the owning process first; ownership cannot be verified. See
 `jamsession help message` and `jamsession help watch`.
 
-Copilot edit mode allows its tools to run without confirmation. This adapter
-rejects read mode until Copilot's plan mode is verified to block every write
-path in non-interactive sessions. Model `fusion` (or `auto`) is Copilot Fusion's
+Copilot edit mode allows its tools to run without confirmation. Read uses
+normal tool approvals and a no-edits instruction, not a write guarantee.
+Model `fusion` (or `auto`) is Copilot Fusion's
 automatic routing; effort picks its profile: up to high is balance, xhigh/max
 intelligence.
 EOF
@@ -53,11 +53,12 @@ session_size() {
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
-  [ "$JAMSESSION_ACCESS" = edit ] || jamsession_die "read access is unsupported because this Copilot CLI adapter cannot yet guarantee no writes"
+  jamsession_prompt_read_only "Copilot"
 
   local session_id status
   local -a args
-  args=(-p "$JAMSESSION_PROMPT" --silent --no-color --allow-all-tools -C "$JAMSESSION_CWD")
+  args=(-p "$JAMSESSION_PROMPT" --silent --no-color -C "$JAMSESSION_CWD")
+  [ "$JAMSESSION_ACCESS" != edit ] || args+=(--allow-all-tools)
   [ "$JAMSESSION_MODEL" = default ] || args+=(--model "$JAMSESSION_MODEL")
   if [ "$JAMSESSION_MODEL" = fusion ] || [ "$JAMSESSION_MODEL" = auto ]; then
     case "$JAMSESSION_EFFORT" in  # Fusion picks its own models and effort; ours chooses its routing profile

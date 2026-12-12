@@ -120,12 +120,6 @@ if reply:
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
-  if [ "$JAMSESSION_ACCESS" = read ]; then
-    # Accepted exception: Grok cannot enforce read-only, so read runs with edit transport and a no-edits instruction.
-    printf 'note: Grok has no enforced read-only mode; running with a no-edits instruction\n' >&2
-    JAMSESSION_PROMPT="Do not modify, create, delete, rename, format, stage, or commit files; do not run state-changing commands.
-$JAMSESSION_PROMPT"
-  fi
 
   local session_id status since
   local -a args
@@ -134,7 +128,14 @@ $JAMSESSION_PROMPT"
     printf 'refusal: limit: Grok usage balance exhausted (remembered; retried after an hour)\n' >&2
     exit "$JAMSESSION_REFUSAL_STATUS"
   fi
-  args=(-p "$JAMSESSION_PROMPT" --cwd "$JAMSESSION_CWD" --output-format streaming-json --permission-mode bypassPermissions)
+  jamsession_prompt_read_only "Grok"
+  args=(-p "$JAMSESSION_PROMPT" --cwd "$JAMSESSION_CWD" --output-format streaming-json)
+  if [ "$JAMSESSION_ACCESS" = read ]; then
+    args+=(--permission-mode dontAsk)
+  else
+    args+=(--permission-mode bypassPermissions)
+    jamsession_hint "Grok bypassPermissions may act beyond the workspace; use a trusted environment."
+  fi
   [ "$JAMSESSION_MODEL" = default ] || args+=(-m "$JAMSESSION_MODEL")
   case "$JAMSESSION_EFFORT" in
     default) ;;
@@ -151,7 +152,6 @@ $JAMSESSION_PROMPT"
     args+=(--resume "$session_id")
   fi
 
-  jamsession_hint "Grok bypassPermissions may act beyond the workspace; use a trusted environment."
   jamsession_session "$session_id"
   jamsession_make_temp_dir
   status=0

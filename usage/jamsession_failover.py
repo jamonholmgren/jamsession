@@ -28,12 +28,6 @@ import jamsession_accounts as accounts  # noqa: E402
 
 REFUSAL = 75
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-# Adapters that refuse read access outright; failover skips them for read runs.
-EDIT_ONLY = {"devin", "copilot", "antigravity"}
-# Of those, a read run here uses edit transport with this line first instead of skipping.
-READ_BY_PROMPT = {"antigravity"}
-NO_WRITES = (b"Do not modify, create, delete, rename, format, stage, or commit files; "
-             b"do not run state-changing commands.\n\n")
 DEFAULT_MIN_USAGE = 25.0
 # A 5-hour Claude session is 300 minutes. Anything up to 6 hours is that short
 # window. Weekly is 7 days; a monthly window is longer than that.
@@ -749,7 +743,7 @@ def rung_unavailable(candidate: Candidate, usage: "Usage", min_usage: float) -> 
         return True
     if reason:
         return True
-    return bool(skip_reason(candidate, "edit", usage, min_usage))
+    return bool(skip_reason(candidate, usage, min_usage))
 
 
 def panel_from_archetypes(names, routes: dict, effort: str, min_usage: float, size: int) -> list[Candidate]:
@@ -1148,15 +1142,13 @@ def devin_exhausted(model: str) -> bool:
     return time.time() - since < float(os.environ.get("JAMSESSION_DEVIN_EXHAUSTED_HOLD") or 3600)
 
 
-def skip_reason(candidate: Candidate, access: str, usage: Usage, min_usage: float) -> str:
+def skip_reason(candidate: Candidate, usage: Usage, min_usage: float) -> str:
     try:
         until_reason = accounts.skip_until_reason(candidate.provider, candidate.account)
     except accounts.AccountError:
         until_reason = ""
     if until_reason:
         return until_reason
-    if access == "read" and candidate.provider in EDIT_ONLY - READ_BY_PROMPT:
-        return "read access unsupported"
     if candidate.provider == "grok":
         try:
             mismatch = accounts.identity_mismatch(candidate.provider, candidate.account)
@@ -1209,7 +1201,7 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
             print(f"failover: skipping {candidate.label()} ({blocked})", file=sys.stderr)
             continue
         # A resume keeps its own pool down to its last percent: a new session elsewhere loses the conversation.
-        reason = skip_reason(candidate, access, usage, 0 if index == 0 and session != "new" else min_usage)
+        reason = skip_reason(candidate, usage, 0 if index == 0 and session != "new" else min_usage)
         if reason:
             print(f"failover: skipping {candidate.label()} ({reason})", file=sys.stderr)
             continue
@@ -1221,10 +1213,7 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
             print(f"failover: session {session} cannot move across providers; starting new with only this prompt",
                   file=sys.stderr)
         tried += 1
-        if access == "read" and candidate.provider in READ_BY_PROMPT:  # no read mode: say so in the prompt
-            status, reply = attempt(cli, worksheet, candidate, this_session, "edit", NO_WRITES + prompt, remember)
-        else:
-            status, reply = attempt(cli, worksheet, candidate, this_session, access, prompt, remember)
+        status, reply = attempt(cli, worksheet, candidate, this_session, access, prompt, remember)
         if status == REFUSAL:
             print(f"failover: {candidate.label()} refused", file=sys.stderr)
             continue
