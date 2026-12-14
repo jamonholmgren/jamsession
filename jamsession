@@ -520,7 +520,7 @@ Usage: jamsession run [--stream] [--worksheet <path>] [--failover [--allow-lower
        jamsession recall --worksheet <path> [query] [options]
        jamsession watch <file> <text> [<provider> <session>] [options]
        jamsession <usage|status|doctor> [provider]
-       jamsession accounts <add|list> [arguments]
+       jamsession accounts <add|list|wrappers> [arguments]
        jamsession <providers|init|make-adapter|skills|update|help>
        jamsession skills <list|install|uninstall> <name|all>
        jamsession uninstall
@@ -1202,6 +1202,7 @@ help_topic() {
       cat <<EOF
 Usage: jamsession accounts list
        jamsession accounts add <claude|codex|grok> <name> [--link] [--kind api] [--budget <usd>] [--keychain KEY=service]
+       jamsession accounts wrappers
 
 Accounts file: $(accounts_file)
 
@@ -1211,6 +1212,8 @@ the one login command. --link symlinks Claude settings.json and skills, or
 Codex/Grok config.toml, from the default account. list shows each account, its
 usage, and API spend against a monthly budget. Jam Session does not overwrite
 an existing entry.
+wrappers installs claude-<name> and codex-<name> in ~/.local/bin for every
+login account, on that account's own home.
 
 Every new or resumed run prints one line with the chosen account's usage from
 the usage cache. A cache older than 30 minutes (JAMSESSION_USAGE_TTL seconds)
@@ -1816,10 +1819,10 @@ case "$command_name" in
     exec "$(usage_helper)" "$@"
     ;;
   accounts)
-    [ $# -ge 1 ] || die "accounts needs add or list"
+    [ $# -ge 1 ] || die "accounts needs add, list or wrappers"
     case "$1" in
-      add|list) ;;
-      *) die "accounts needs add or list" ;;
+      add|list|wrappers) ;;
+      *) die "accounts needs add, list or wrappers" ;;
     esac
     command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1 || die "accounts needs python3"
     exec "${JAMSESSION_PYTHON_BIN:-python3}" "$(accounts_helper)" "$@"

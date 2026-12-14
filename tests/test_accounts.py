@@ -1015,8 +1015,14 @@ class AccountsCommandTests(AccountHarness):
         self.assertIn("already has an account", again.stderr)
         codex = self.jam("accounts", "add", "codex", "side")
         self.assertEqual(codex.returncode, 0, codex.stderr)
-        self.assertEqual(codex.stdout.strip(), "CODEX_HOME=~/.codex-side codex login")
+        self.assertEqual(codex.stdout.strip(), "codex-side login")
         self.assertTrue((self.home / ".codex-side").is_dir())
+        (fake_bin / "codex").write_text("#!/bin/sh\nprintf 'HOME=%s KEY=%s\\n' \"$CODEX_HOME\" \"${CODEX_API_KEY:+set}\"\n")
+        (fake_bin / "codex").chmod(0o755)
+        ran = subprocess.run([str(self.home / ".local" / "bin" / "codex-side")], capture_output=True, text=True, timeout=10,
+                             env=dict(os.environ, HOME=str(self.home), CODEX_API_KEY="secret", CODEX_HOME="/elsewhere",
+                                      PATH=f"{fake_bin}:{os.environ['PATH']}"))
+        self.assertEqual(ran.stdout, f"HOME={self.home}/.codex-side KEY=\n")
         api = self.jam(
             "accounts", "add", "claude", "api", "--kind", "api", "--budget", "500",
             "--keychain", "ANTHROPIC_API_KEY=jamsession-claude-api")

@@ -1460,23 +1460,53 @@ def _link_from_default(provider: str, dest: Path) -> None:
         target.symlink_to(origin)
 
 
-def _install_claude_wrapper(name: str) -> None:
+WRAPPED = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+WRAPPER_UNSET = {"codex": ("CODEX_API_KEY", "CODEX_HOME")}
+
+
+def _install_wrapper(provider: str, name: str, home: str = "") -> Path:
+    """`<provider>-<name>` in ~/.local/bin runs the provider's CLI on that account's login."""
+    home = home or f"~/.{provider}-{name}"
+    target = "$HOME/" + home[2:] if home.startswith("~/") else home
+    if any(char in home for char in '"\\$`\n\r\x00'):
+        raise AccountError(f"{provider} account {name} has an unsupported home {home!r}")
     bindir = Path.home() / ".local" / "bin"
     bindir.mkdir(parents=True, exist_ok=True)
-    wrapper = bindir / f"claude-{name}"
+    wrapper = bindir / f"{provider}-{name}"
     if wrapper.exists():
         current = wrapper.read_text(encoding="utf-8", errors="replace")
         if "# jamsession account wrapper" not in current.splitlines()[:3]:
             raise AccountError(f"{wrapper} already exists")
+    unset = auth_overrides(provider) or WRAPPER_UNSET.get(provider, ())
     script = (
         "#!/bin/sh\n"
         "# jamsession account wrapper\n"
-        f"unset {' '.join(auth_overrides('claude'))}\n"
-        f'export CLAUDE_CONFIG_DIR="$HOME/.claude-{name}"\n'
-        'exec claude "$@"\n'
+        + (f"unset {' '.join(unset)}\n" if unset else "")
+        + f'export {WRAPPED[provider]}="{target}"\n'
+        f'exec {provider} "$@"\n'
     )
     wrapper.write_text(script, encoding="utf-8")
     os.chmod(wrapper, 0o755)
+    return wrapper
+
+
+def _install_claude_wrapper(name: str) -> None:
+    _install_wrapper("claude", name)
+
+
+def command_wrappers() -> None:
+    """Install or refresh a wrapper for every Claude and Codex login account."""
+    failed = []
+    for provider, key in WRAPPED.items():
+        for account in load().get(provider, []):
+            if account.kind == "api":
+                continue
+            try:
+                print(_install_wrapper(provider, account.name, account.env.get(key) or f"~/.{provider}").name)
+            except AccountError as error:
+                failed.append(str(error))
+    if failed:
+        raise AccountError("; ".join(failed))
 
 
 def _append_toml(block: str) -> None:
@@ -1585,8 +1615,8 @@ def command_add(args: list[str]) -> None:
                 }, indent=2) + "\n",
                 encoding="utf-8",
             )
-    if provider == "claude" and kind != "api":
-        _install_claude_wrapper(name)
+    if provider in WRAPPED and kind != "api":
+        _install_wrapper(provider, name)
     env_key = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME"}[provider]
     lines = [f"[{provider}.{name}]"]
     if kind:
@@ -1609,7 +1639,7 @@ def command_add(args: list[str]) -> None:
     if provider == "grok":
         print(f"GROK_HOME=~/{folder} grok login")
         return
-    print(f"CODEX_HOME=~/{folder} codex login")
+    print(f"codex-{name} login")
 
 
 def main(argv: list[str]) -> int:
@@ -1646,6 +1676,9 @@ def main(argv: list[str]) -> int:
         return 0
     if command == "add":
         command_add(args)
+        return 0
+    if command == "wrappers":
+        command_wrappers()
         return 0
     if command == "env":
         if len(args) != 2:
