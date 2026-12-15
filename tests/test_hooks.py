@@ -381,7 +381,7 @@ class HookHarness(unittest.TestCase):
 import json, os, sys
 from pathlib import Path
 chome = Path(os.environ["CODEX_HOME"])
-hpath = (chome / "hooks.json").resolve()
+hpath = chome / "hooks.json"  # Codex keys trust by this path, even through a symlink
 key = f"{hpath}:post_tool_use:0:0"
 for line in sys.stdin:
     msg = json.loads(line)
@@ -398,7 +398,8 @@ for line in sys.stdin:
         }]}]}}), flush=True)
     elif m == "config/batchWrite":
         cfg = chome / "config.toml"
-        cfg.write_text(f'[hooks.state."{key}"]\\ntrusted_hash = "sha256:fakehash"\\n')
+        with cfg.open("a") as out:
+            out.write(f'[hooks.state."{key}"]\\ntrusted_hash = "sha256:fakehash"\\n')
         print(json.dumps({"id": rid, "result": {"status": "ok"}}), flush=True)
 """)
         fake_codex.chmod(0o755)
@@ -428,6 +429,23 @@ for line in sys.stdin:
         (codex_home / "config.toml").write_text("")
         untrusted = self.run_cli(command=["python3", HELPER, "deliver", "--if-exec", "codex", codex_session, "hi"])
         self.assertEqual(untrusted.returncode, 3)
+
+        # A second account home sharing hooks.json and config.toml by symlink needs, and gets, its own trust.
+        self.run_cli("hooks", "install", str(self.project))
+        work = self.home / ".codex-work"
+        work.mkdir()
+        for name in ("hooks.json", "config.toml"):
+            (work / name).symlink_to(codex_home / name)
+        accounts = self.root / "accounts.toml"
+        accounts.write_text(f'[codex.personal]\nenv = {{ CODEX_HOME = "{codex_home}" }}\n'
+                            f'[codex.work]\nenv = {{ CODEX_HOME = "{work}" }}\n')
+        self.env["JAMSESSION_ACCOUNTS"] = str(accounts)
+        self.env["CODEX_HOME"] = str(work)
+        self.assertEqual(self.run_cli(command=["python3", HELPER, "deliver", "--if-exec", "codex", codex_session, "hi"]).returncode, 3)
+        del self.env["CODEX_HOME"]
+        self.run_cli("hooks", "install", str(self.project))
+        self.assertIn(f'"{work}/hooks.json:post_tool_use:0:0"', (codex_home / "config.toml").read_text())
+        self.assertTrue((work / "config.toml").is_symlink())
 
     def test_grok_agent_host_install_deliver_and_post_tool_use(self):
         grok_session = "44444444-5555-4666-8777-888888888888"

@@ -677,6 +677,24 @@ def codex_hook_path():
     return codex_home() / "hooks.json"
 
 
+def codex_homes():
+    """The current Codex home plus every account home in accounts.toml; each trusts its hook separately."""
+    homes = [codex_home()]
+    acc_override = os.environ.get("JAMSESSION_ACCOUNTS")
+    acc_path = Path(acc_override) if acc_override else Path.home() / ".agents" / "jamsession" / "accounts.toml"
+    if tomllib is not None and acc_path.is_file():
+        try:
+            table = tomllib.loads(acc_path.read_text(encoding="utf-8")).get("codex")
+        except (OSError, ValueError):
+            table = None
+        for body in (table or {}).values() if isinstance(table, dict) else ():
+            env = body.get("env") if isinstance(body, dict) else None
+            raw = env.get("CODEX_HOME") if isinstance(env, dict) else None
+            if isinstance(raw, str) and raw.strip() and Path(raw).expanduser() not in homes:
+                homes.append(Path(raw).expanduser())
+    return homes
+
+
 def cursor_hook_path():
     return Path.home() / ".cursor" / "hooks.json"
 
@@ -810,15 +828,8 @@ def codex_hook_trusted(path):
     config_path = path.parent / "config.toml"
     if not config_path.is_file():
         return False
-    candidates = set()
-    try:
-        resolved = str(path.resolve())
-    except OSError:
-        resolved = str(path)
-    raw = str(path)
-    for gi, hi in indices:
-        candidates.add(f"{resolved}:post_tool_use:{gi}:{hi}")
-        candidates.add(f"{raw}:post_tool_use:{gi}:{hi}")
+    # Codex keys trust by the path it reads, $CODEX_HOME/hooks.json, even when that is a symlink.
+    candidates = {f"{path}:post_tool_use:{gi}:{hi}" for gi, hi in indices}
     try:
         text = config_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -1028,9 +1039,12 @@ def install_antigravity():
 
 
 def install_codex(project):
-    chome = codex_home()
-    if not chome.is_dir():
-        return
+    for chome in codex_homes():
+        if chome.is_dir():
+            install_codex_home(chome, project)
+
+
+def install_codex_home(chome, project):
     path = chome / "hooks.json"
     data = {}
     if path.exists():
