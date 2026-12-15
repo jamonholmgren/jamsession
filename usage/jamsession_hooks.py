@@ -828,8 +828,12 @@ def codex_hook_trusted(path):
     config_path = path.parent / "config.toml"
     if not config_path.is_file():
         return False
-    # Codex keys trust by the path it reads, $CODEX_HOME/hooks.json, even when that is a symlink.
-    candidates = {f"{path}:post_tool_use:{gi}:{hi}" for gi, hi in indices}
+    # Codex keys trust by $CODEX_HOME/hooks.json without following a hooks.json symlink.
+    try:
+        homes = {path.parent, path.parent.resolve()}
+    except OSError:
+        homes = {path.parent}
+    candidates = {f"{home / path.name}:post_tool_use:{gi}:{hi}" for home in homes for gi, hi in indices}
     try:
         text = config_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
