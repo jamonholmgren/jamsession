@@ -16,7 +16,7 @@
 # each adapter maps it (Devin and Cursor append it to the ID).
 # `efforts` maps a requested effort to one this harness accepts; unlisted
 # efforts pass through. `meter = false` means `jamsession usage` does not track
-# this pool (SWE-2.1 and SWE-2 Flash, free for now), so low usage never skips it.
+# this pool (SWE and SWE Flash, free for now), so low usage never skips it.
 
 [model.fable]
 via = [
@@ -36,7 +36,7 @@ via = [
   { harness = "claude", id = "opus@latest" },
 ]
 
-[model.neon]  # Antigravity's Gemini 4 Neon
+[model.neon]  # Antigravity's Gemini Neon
 via = [
   { harness = "antigravity", id = "neon@latest" },
 ]
@@ -65,9 +65,9 @@ via = [
   { harness = "codex", id = "terra@latest" },
 ]
 
-[model."swe-2.1"]
+[model.swe]
 via = [
-  { harness = "devin", id = "swe-2.1@latest", meter = false },
+  { harness = "devin", id = "swe@latest", meter = false },
 ]
 
 [model.luna]
@@ -98,9 +98,9 @@ via = [
   { harness = "muse", id = "wonder@latest", efforts = { default = "high", none = "high", minimal = "high", low = "high", medium = "high", xhigh = "high", max = "high" } },
 ]
 
-[model.swe-2-flash]
+[model.swe-flash]
 via = [
-  { harness = "devin", id = "swe-2-flash@latest", meter = false, efforts = { low = "medium", xhigh = "max" } },
+  { harness = "devin", id = "swe-flash@latest", meter = false, efforts = { low = "medium", xhigh = "max" } },
 ]
 
 [model.spark]

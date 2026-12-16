@@ -130,7 +130,7 @@ workspace must not change, choose an adapter with enforced read-only access.
 Provider-native session metadata and Jam Session temporary output may still
 be written outside the workspace. Use `edit` only when the task authorizes
 unattended changes. For Antigravity (`agy` or `gemini`), run `jamsession models agy`
-for its live catalog; a base name such as `gemini-4-neon` selects the variant
+for its live catalog; a family such as `neon@latest` selects the variant
 matching your effort. `xhigh` is used when the catalog lists a `-xhigh` variant
 (`max` maps to it); otherwise both fall back to `high` with a warning. Its native `/usage` reader is
 included in `jamsession usage` and `status`. Run `jamsession update` to install

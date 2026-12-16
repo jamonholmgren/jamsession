@@ -190,15 +190,13 @@ Bundled: `claude`, `codex`, `copilot`, `cursor`, `grok`, `devin`, `muse`, `antig
 `agy` and `gemini` are aliases for `antigravity`. For example:
 
 ```sh
-jamsession run agy new gemini-3.8-flash xhigh edit "Implement the agreed change."
+jamsession run agy new neon@latest xhigh edit "Implement the agreed change."
 ```
 
-This selects the installed `gemini-3.8-flash-high` model, warning that `xhigh`
-maps to `high` because the catalog has no `gemini-3.8-flash-xhigh`. Models with
-an xhigh variant, such as `gemini-4-neon xhigh`, use it (`max` maps there too).
-Low and medium select their matching variants; an effort-qualified ID such as
-`gemini-4-neon-high` is replaced, never doubled, and exact IDs are checked
-against `agy models`. Antigravity `read` uses the no-edits instruction and
+This selects the newest Neon in the catalog at the matching effort variant.
+`max` maps to `xhigh`; a model with no `-xhigh` variant uses `high` and warns.
+An exact ID's effort suffix is replaced, never doubled, and exact IDs are
+checked against `agy models`. Antigravity `read` uses the no-edits instruction and
 warns because writes are not mechanically blocked. Usage reads native `/usage` without a model turn,
 keeping Gemini and Claude/GPT quota separate. Messaging requires explicit
 `--resume-with` settings and an exited owner; there is no native queue.

@@ -60,9 +60,9 @@ FAMILIES = {name: re.compile(pattern.replace("V", _VERSION) + _EFFORT) for name,
     "fable": "claude-fable-V", "opus": "claude-opus-V", "sonnet": "claude-sonnet-V", "haiku": "claude-haiku-V",
     "astra": "gpt-V-astra", "sol": "gpt-V-sol", "terra": "gpt-V-terra", "luna": "gpt-V-luna",
     "grok": "grok-V", "wonder": "muse-wonder-V", "spark": "muse-spark-V", "neon": "gemini-V-neon",
-    "swe-2.1": "swe-V", "swe-2-flash": "swe-V-flash",
+    "swe": "swe-V", "swe-flash": "swe-V-flash",
 }.items()}
-FAMILY_ALIASES = {"swe": "swe-2.1", "swe-2": "swe-2.1", "swe-flash": "swe-2-flash"}
+FAMILY_ALIASES = {"swe-2": "swe", "swe-2.1": "swe", "swe-2-flash": "swe-flash"}  # names older routes files use
 LATEST_TTL = 3600.0
 
 
@@ -248,6 +248,10 @@ def find_model(table: dict, provider: str, model: str) -> str:
     family = family_name(model) or family_of_id(model)
     if family in table["model"]:
         return family
+    if family:  # an older catalog can key the family by a version, e.g. [model."swe-2.1"]
+        named = next((name for name in table["model"] if FAMILY_ALIASES.get(name) == family), "")
+        if named:
+            return named
     key, _ = normalize(model)
     matches = [name for name, entry in table["model"].items()
                for via in entry["via"] if normalize(via["id"])[0] == key]

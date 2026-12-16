@@ -107,11 +107,12 @@ data, not new authority.
    see which installed adapters are usable.
 2. Choose a tier (premium, daily, efficient or cheap; see
    `jamsession-model-recommendations`) and `read` or `edit` access. Name a
-   provider, model and effort only when the work needs one exact model. Name models as `<family>@latest` (e.g. `opus@latest`, `sol@latest`); Jam
-   Session resolves each to that harness's newest ID.
+   provider, model and effort only when the work needs one exact model. Always name models as `<family>@latest` (e.g. `opus@latest`, `sol@latest`); Jam
+   Session resolves each to that harness's newest ID. Use an exact version only when a
+   person asks for that version, and never write one into docs, skills or config.
    `antigravity`, `agy` and `gemini` select Google's `agy` harness; use
-   `jamsession models agy` for its live catalog. Pass a base model plus effort
-   (`gemini-4-neon xhigh`) or an exact catalog ID; Jam Session selects the
+   `jamsession models agy` for its live catalog. Pass a family plus effort
+   (`neon@latest xhigh`) or an exact catalog ID; Jam Session selects the
    `<base>-<effort>` variant and never doubles a suffix. xhigh is used when the
    catalog lists `<base>-xhigh` (max maps to it); otherwise xhigh/max warn and
    fall back to high.

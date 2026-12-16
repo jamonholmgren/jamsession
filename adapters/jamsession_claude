@@ -25,7 +25,7 @@ because headless sessions cannot answer permission prompts; use it only in a
 trusted workspace. Claude has no none effort, so that request is an error
 rather than a silent default. Model listing reads Claude's interactive model
 picker and prefixes each picker name with its CLI ID; run also accepts picker
-names such as "opus 5.5". Older models the picker omits can still be passed by
+names as `models` lists them. Older models the picker omits can still be passed by
 full name. A model or login error reply exits nonzero as provider unavailable.
 Claude exposes no non-interactive native session or usage listing.
 EOF
@@ -87,7 +87,7 @@ session_size() {
   jamsession_session_size "$((${input:-0} + ${cache_write:-0} + ${cache_read:-0} + ${output:-0}))"
 }
 
-# The picker shows names such as "opus 5.5"; the CLI accepts claude-opus-5-5.
+# The picker shows "<family> <version>"; the CLI accepts claude-<family>-<version>, with dashes.
 claude_model_id() {
   local name
   name="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"

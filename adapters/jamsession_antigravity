@@ -22,13 +22,12 @@ Stop the owning process first; ownership cannot be verified. See `jamsession hel
 Antigravity edit mode uses accept-edits and dangerously-skip-permissions so the
 non-interactive session executes tool commands without prompt stalls. Read
 keeps normal tool permissions and adds a no-edits instruction, not a write
-guarantee. Gemini aliases (gemini, flash, gemini-3.8-flash)
-select gemini-3.8-flash-<effort>. Any model with effort variants in the live
-`agy models` catalog (gemini-4-neon, gemini-4-neon-high, ...) resolves to
+guarantee. Aliases pick the newest in the live `agy models` catalog: default
+and neon select Neon; gemini and flash select Flash. Any model with effort
+variants there resolves to
 <base>-<effort>; an existing suffix is replaced, never doubled. xhigh is used
 when the catalog lists <base>-xhigh; max maps to xhigh there; otherwise both
-fall back to high with a warning. default model (or neon) selects Gemini 4 Neon;
-default effort preserves an explicit suffix, otherwise selects medium. Exact
+fall back to high with a warning. default effort preserves an explicit suffix, otherwise selects medium. Exact
 other catalog IDs (e.g. gemini-pro-orchestrator) are used as given.
 Usage reads native `agy -p /usage`, without a model turn. Session IDs are
 Antigravity conversation UUIDs. `agy` and `gemini` are provider aliases.
@@ -95,17 +94,24 @@ catalog_has() {
   printf '%s\n' "$1" | awk '{print $1}' | grep -Fxq -- "$2"
 }
 
+# The newest gemini-<version>-<family> in the catalog, without its effort suffix.
+newest_gemini() {
+  printf '%s\n' "$1" | awk '{print $1}' | sed -nE "s/^(gemini-[0-9.]+-$2)(-(low|medium|high|xhigh))?\$/\1/p" \
+    | sort -t- -k2,2V | tail -1
+}
+
 resolve_model() {
   local model="$JAMSESSION_MODEL" effort="$JAMSESSION_EFFORT" base catalog suffix="" level
   case "$effort" in
     default|low|medium|high|xhigh|max) ;;
     *) jamsession_die "effort must be low, medium, high, xhigh, max, or default" ;;
   esac
-  case "$model" in
-    default|neon) model=gemini-4-neon ;;
-    gemini|flash) model=gemini-3.8-flash ;;
-  esac
   catalog="$("$JAMSESSION_PROVIDER_BIN" models)" || jamsession_die "could not read the Antigravity model catalog"
+  case "$model" in
+    default|neon) model="$(newest_gemini "$catalog" neon)" ;;
+    gemini|flash) model="$(newest_gemini "$catalog" flash)" ;;
+  esac
+  [ -n "$model" ] || jamsession_die "the Antigravity catalog has no model for '$JAMSESSION_MODEL'; run jamsession models antigravity"
   base="$model"
   case "$model" in
     *-low|*-medium|*-high|*-xhigh|*-max) suffix="${model##*-}"; base="${model%-*}" ;;
@@ -137,7 +143,7 @@ resolve_model() {
   fi
   if ! catalog_has "$catalog" "$model"; then
     printf 'Available Antigravity models:\n%s\n' "$catalog" >&2
-    jamsession_die "model '$model' is not available; pass a catalog model ID or its base name plus an effort (e.g. gemini-4-neon xhigh); run jamsession models antigravity"
+    jamsession_die "model '$model' is not available; pass a catalog model ID or its base name plus an effort (e.g. neon@latest xhigh); run jamsession models antigravity"
   fi
   JAMSESSION_MODEL="$model"
   JAMSESSION_EFFORT="$effort"

@@ -22,8 +22,8 @@ Stop the owning process first; ownership cannot be verified. See
 
 Cursor read mode uses ask mode. Edit mode uses --force and --trust so the
 non-interactive session cannot stall at an approval prompt. Explicit effort is
-matched against Cursor's live model catalog, so `grok-4.6 high` can resolve to
-an exact identifier such as `cursor-grok-4.6-high`. Exact identifiers still
+matched against Cursor's live model catalog, so `grok@latest high` can resolve to
+an exact identifier such as `cursor-grok-<version>-high`. Exact identifiers still
 work. It is an error to request effort with the default model or with a model
 that already carries overrides.
 EOF
