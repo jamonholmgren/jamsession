@@ -1196,6 +1196,36 @@ def claude_homes():
     return unique
 
 
+def claude_desktop_roots():
+    override = os.environ.get("JAMSESSION_CLAUDE_DESKTOP_SESSIONS")
+    if override:
+        return [Path(override)]
+    return [Path.home() / "Library" / "Application Support" / "Claude" / "claude-code-sessions"]
+
+
+def resolve_session(session):
+    """The CLI session behind a Claude desktop-app ID (local_<uuid>), else the ID unchanged.
+
+    The desktop app names its sessions local_<uuid> but runs each turn as a CLI
+    session, so hooks (and inbox notes) see only the CLI session ID.
+    """
+    if not session or not session.startswith("local_") or "/" in session:
+        return session
+    for root in claude_desktop_roots():
+        for record in root.glob(f"*/*/{session}.json"):
+            try:
+                data = json.loads(record.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get("sessionId") != session:
+                continue
+            for key in ("cliSessionId", "lastAssistantCliSessionId"):
+                cli = data.get(key)
+                if isinstance(cli, str) and cli and claude_transcript(cli):
+                    return cli
+    return session
+
+
 def claude_transcript(session):
     for home in claude_homes():
         for transcript in (home / "projects").glob(f"*/{session}.jsonl"):
@@ -1516,6 +1546,8 @@ def describe(provider, session):
 
 
 def deliver(provider, session, text, if_exec=False):
+    if provider == "claude":
+        session = resolve_session(session)
     if provider == "antigravity":
         if not antigravity_record(session):
             print(f"jamsession: cannot find {provider} session '{session}'; "
@@ -1614,6 +1646,9 @@ def main(argv):
         if not all(states.values()):
             print(f"hooks: run `jamsession hooks install {project}` to wire the rest")
         return 0 if states["claude"] else 1
+    if command == "resolve" and len(argv) == 2:
+        print(resolve_session(argv[1]))
+        return 0
     if command == "known" and len(argv) == 2:
         found = known(argv[1])
         if not found:

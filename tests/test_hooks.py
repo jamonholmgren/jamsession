@@ -138,6 +138,28 @@ class HookHarness(unittest.TestCase):
         self.assertNotEqual(self.run_cli("message", "claude", "perf-team-lead", "hello").returncode, 0)
         self.assertEqual(self.notes(), [])
 
+    def test_desktop_app_session_id_is_addressed_by_its_cli_session(self):
+        desktop = self.root / "desktop"
+        record = desktop / "account" / "environment" / "local_abc-123.json"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"sessionId": "local_abc-123", "cliSessionId": SESSION}))
+        self.env["JAMSESSION_CLAUDE_DESKTOP_SESSIONS"] = str(desktop)
+        result = self.run_cli("inbox", "local_abc-123", "write", "tester", "to the desktop session")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([n.name.startswith(f"agent-note-{SESSION}-") for n in self.notes()], [True])
+        self.assertEqual(self.run_cli("hooks", "install", str(self.project)).returncode, 0)
+        self.assertIn("to the desktop session", self.hook(SESSION))
+        self.use_cli_on_path()
+        sent = self.run_cli("message", "claude", "local_abc-123", "by message")
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertIn("by message", self.hook(SESSION))
+        # A desktop ID with no record, or one whose CLI session is unknown here, is still refused.
+        record.write_text(json.dumps({"sessionId": "local_abc-123", "cliSessionId": "99999999-0000-4000-8000-000000000000"}))
+        for recipient in ("local_abc-123", "local_missing"):
+            refused = self.run_cli("inbox", recipient, "write", "tester", "hello")
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+            self.assertIn("not a session ID", refused.stderr)
+
     def test_fork_and_parent_each_receive_only_their_own_notes(self):
         parent, fork = SESSION, "99999999-8888-7777-6666-555555555555"
         transcripts = self.home / ".claude" / "projects" / "-recipient"
