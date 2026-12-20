@@ -644,6 +644,18 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in reply.stdout.splitlines()],
                          ["antigravity", "claude:personal", "claude:work", "codex"], reply.stderr)
 
+    def test_a_balanced_rungs_route_starts_on_the_account_with_room(self):
+        (Path(self.temp.name) / "no-accounts.toml").write_text("[codex.personal]\n[codex.work]\n")
+        self.routes.write_text('[route.design]\nbalance = 2\nrungs = [{ provider = "codex", model = "astra@latest", effort = "xhigh" },'
+                               ' { provider = "antigravity", model = "neon@latest", effort = "xhigh" }]\n')
+
+        def codex(personal, work):
+            return [{"agent": "codex", "account": "personal", "status": "ok", "windows": [{"remaining_percent": personal}]},
+                    {"agent": "codex", "account": "work", "status": "ok", "windows": [{"remaining_percent": work}]}]
+
+        self.assertEqual(self.balanced_order("design", codex(7, 96)), ["codex:work", "codex:personal", "antigravity"])
+        self.assertEqual(self.balanced_order("design", codex(80, 40)), ["codex:personal", "codex:work", "antigravity"])
+
     def test_a_resumed_route_session_goes_back_to_the_pool_that_started_it(self):
         self.write_groups(balance=2)
         self.routes.write_text('[route.lead]\ngroup = "daily"\n')

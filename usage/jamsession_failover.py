@@ -842,8 +842,14 @@ def expand_route(name: str, balanced: bool = True, allow_lower: bool = False, lo
         candidates = tag_archetype(with_effort(archetype_candidates(archetype, routes), route_effort(route)), archetype)
         result.update(kind="ladder", candidates=drop_skipped(expand_accounts(candidates, requested_first=False)))
     elif "rungs" in route:
-        result.update(kind="ladder", candidates=drop_skipped(expand_accounts(
-            [rung(entry) for entry in active_entries(route["rungs"], f"route '{name}'")], requested_first=False)))
+        candidates = drop_skipped(expand_accounts(
+            [rung(entry) for entry in active_entries(route["rungs"], f"route '{name}'")], requested_first=False))
+        peers = route.get("balance")
+        if balanced and isinstance(peers, int) and not isinstance(peers, bool) and peers >= 2:
+            # The first N pools, accounts expanded, are peers: a plain `codex` rung starts on whichever account has room.
+            heads = candidates[:peers]
+            candidates = [heads[index] for index in balance_order(heads, result["skip_below_usage"])] + candidates[peers:]
+        result.update(kind="ladder", candidates=candidates)
     else:
         raise Failure(f"route '{name}' needs group, rungs, from, from_archetypes, archetype, or tier")
     return result
