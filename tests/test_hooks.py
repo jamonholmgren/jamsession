@@ -330,6 +330,20 @@ class HookHarness(unittest.TestCase):
         self.assertFalse(bfile.exists())
         self.assertFalse((bdir / f"{bid}.seen").exists())
 
+    def test_broadcast_delivers_subject_line_and_keeps_full_text_in_its_file(self):
+        note = ("Deck headers are cached now. Rebase GSO-1-ONE onto main to pick up the fix.\n"
+                + "Long detail that a session reads only when it matters. " * 20)
+        wr = self.run_cli("inbox", "--broadcast", str(self.project), "write", "doctor", "--expires", "2h", note)
+        self.assertEqual(wr.returncode, 0, wr.stderr)
+        bid = wr.stdout.strip()
+        out = self.hook(SESSION)
+        self.assertIn(f"- {bid} from doctor: Deck headers are cached now.", out)
+        self.assertIn("cat ~/.agents/jamsession/inbox/broadcasts/recipient/<id>.txt", out)
+        self.assertNotIn("Rebase GSO-1-ONE", out)
+        self.assertNotIn("Long detail", out)
+        bfile = self.home / ".agents" / "jamsession" / "inbox" / "broadcasts" / "recipient" / f"{bid}.txt"
+        self.assertIn("Long detail", bfile.read_text())
+
     def test_broadcast_requires_expiry_and_enforces_cap(self):
         no_exp = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "missing expiry")
         self.assertEqual(no_exp.returncode, 2)

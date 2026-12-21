@@ -65,6 +65,7 @@ DURATION_FULL_RE = re.compile(r"^(\d+[smhdSMHD])+$")
 DURATION_TOKEN_RE = re.compile(r"(\d+)([smhdSMHD])")
 DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 BROADCAST_ALPHABET = string.ascii_lowercase + string.digits
+BROADCAST_SUBJECT_CHARS = 90
 
 
 def hook_entry():
@@ -328,8 +329,22 @@ def cleanup_inbox(root, now=None, quiet=False):
     cleanup_broadcasts(root, now=now, quiet=quiet)
 
 
+def broadcast_subject(body):
+    """A broadcast's first sentence on one line, cut to BROADCAST_SUBJECT_CHARS."""
+    text = " ".join(body.split())
+    match = re.match(r"(.+?[.!?])(?:\s|$)", text)
+    subject = match.group(1) if match else text
+    if len(subject) > BROADCAST_SUBJECT_CHARS:
+        subject = subject[:BROADCAST_SUBJECT_CHARS - 1].rstrip() + "…"
+    return subject
+
+
 def broadcast_deliver(root, session, cwd):
-    """Return undelivered active broadcasts for session's project, marking each delivered once."""
+    """List undelivered active broadcasts for session's project by subject, marking each delivered once.
+
+    The full text stays in its file until it expires, so a session reads only
+    the broadcasts that bear on its task.
+    """
     if not session or not ID_RE.fullmatch(session):
         return ""
     broot = root / "broadcasts"
@@ -364,7 +379,8 @@ def broadcast_deliver(root, session, cwd):
         if marker.exists() or marker.is_symlink():
             continue
         try:
-            text = entry.read_text(encoding="utf-8", errors="replace").strip()
+            sender = read_headers(entry).get("From", "")
+            subject = broadcast_subject(read_note_body(entry))
             if not seen_dir.exists():
                 seen_dir.mkdir(mode=0o700, exist_ok=True)
             fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -373,9 +389,14 @@ def broadcast_deliver(root, session, cwd):
             continue
         except OSError:
             continue
-        if text:
-            delivered.append(text)
-    return "\n\n".join(delivered)
+        if subject:
+            delivered.append(f"- {bid} from {sender or 'unknown'}: {subject}")
+    if not delivered:
+        return ""
+    count = len(delivered)
+    header = (f"{count} broadcast{'s' if count != 1 else ''} for {project}. Read one only if it bears "
+              f"on your task: cat ~/.agents/jamsession/inbox/broadcasts/{project}/<id>.txt")
+    return "\n".join([header] + delivered)
 
 
 def broadcast_command(argv):
