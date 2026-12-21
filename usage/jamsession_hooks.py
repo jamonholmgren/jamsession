@@ -1207,10 +1207,13 @@ def resolve_session(session):
     """The CLI session behind a Claude desktop-app ID (local_<uuid>), else the ID unchanged.
 
     The desktop app names its sessions local_<uuid> but runs each turn as a CLI
-    session, so hooks (and inbox notes) see only the CLI session ID.
+    session, so hooks (and inbox notes) see only the CLI session ID. An ID that
+    is malformed, unrecorded, ambiguous or without a local transcript stays
+    unchanged, so the caller refuses it.
     """
-    if not session or not session.startswith("local_") or "/" in session:
+    if not session or not session.startswith("local_") or not ID_RE.fullmatch(session):
         return session
+    found = set()
     for root in claude_desktop_roots():
         for record in root.glob(f"*/*/{session}.json"):
             try:
@@ -1219,11 +1222,14 @@ def resolve_session(session):
                 continue
             if not isinstance(data, dict) or data.get("sessionId") != session:
                 continue
-            for key in ("cliSessionId", "lastAssistantCliSessionId"):
-                cli = data.get(key)
-                if isinstance(cli, str) and cli and claude_transcript(cli):
-                    return cli
-    return session
+            # The previous CLI session is only a fallback when no current one is recorded.
+            cli = data.get("cliSessionId") or data.get("lastAssistantCliSessionId")
+            if isinstance(cli, str):
+                found.add(cli)
+    if len(found) != 1:
+        return session
+    cli = found.pop()
+    return cli if ID_RE.fullmatch(cli) and claude_transcript(cli) else session
 
 
 def claude_transcript(session):
@@ -1548,6 +1554,11 @@ def describe(provider, session):
 def deliver(provider, session, text, if_exec=False):
     if provider == "claude":
         session = resolve_session(session)
+        if session.startswith("local_"):
+            print(f"jamsession: Claude desktop session '{session}' has no single current CLI session "
+                  "recorded on this machine (archived, never run, or ambiguous); nothing was queued.",
+                  file=sys.stderr)
+            return UNAVAILABLE
     if provider == "antigravity":
         if not antigravity_record(session):
             print(f"jamsession: cannot find {provider} session '{session}'; "

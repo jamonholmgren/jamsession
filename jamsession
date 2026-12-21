@@ -1158,6 +1158,10 @@ inbox_command() {
     fi
     # A Claude desktop-app ID (local_<uuid>) reads notes under its CLI session ID.
     recipient="$("${JAMSESSION_PYTHON_BIN:-python3}" "$(hooks_helper)" resolve "$recipient")" || return $?
+    [[ "$recipient" =~ $id_pattern ]] || die "inbox resolved recipient ID is malformed"
+    case "$recipient" in
+      local_*) die "inbox recipient '$recipient' is a Claude desktop session with no single current CLI session recorded on this machine (archived, never run, or ambiguous); nothing was queued." ;;
+    esac
     found="$("${JAMSESSION_PYTHON_BIN:-python3}" "$(hooks_helper)" known "$recipient")" ||
       die "inbox recipient '$recipient' is not a session ID recorded on this machine; nothing was queued. Address notes to the recipient's exact session ID (ask that session for it), not a role or label."
     (

@@ -148,17 +148,34 @@ class HookHarness(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([n.name.startswith(f"agent-note-{SESSION}-") for n in self.notes()], [True])
         self.assertEqual(self.run_cli("hooks", "install", str(self.project)).returncode, 0)
-        self.assertIn("to the desktop session", self.hook(SESSION))
         self.use_cli_on_path()
+        self.assertIn("to the desktop session", self.hook(SESSION))
         sent = self.run_cli("message", "claude", "local_abc-123", "by message")
         self.assertEqual(sent.returncode, 0, sent.stderr)
         self.assertIn("by message", self.hook(SESSION))
-        # A desktop ID with no record, or one whose CLI session is unknown here, is still refused.
-        record.write_text(json.dumps({"sessionId": "local_abc-123", "cliSessionId": "99999999-0000-4000-8000-000000000000"}))
+        # Refused: no record, a CLI session unknown here, a stale previous session
+        # beside an unknown current one, a malformed CLI ID, and disagreeing records.
+        other = desktop / "account2" / "environment" / "local_abc-123.json"
+        cases = [
+            {"sessionId": "local_abc-123", "cliSessionId": "99999999-0000-4000-8000-000000000000"},
+            {"sessionId": "local_abc-123", "cliSessionId": "99999999-0000-4000-8000-000000000000",
+             "lastAssistantCliSessionId": SESSION},
+            {"sessionId": "local_abc-123", "cliSessionId": "*"},
+        ]
+        for case in cases:
+            record.write_text(json.dumps(case))
+            refused = self.run_cli("inbox", "local_abc-123", "write", "tester", "hello")
+            self.assertEqual(refused.returncode, 2, refused.stderr)
+            self.assertIn("Claude desktop session", refused.stderr)
+        record.write_text(json.dumps({"sessionId": "local_abc-123", "cliSessionId": SESSION}))
+        other.parent.mkdir(parents=True)
+        other.write_text(json.dumps({"sessionId": "local_abc-123", "cliSessionId": "aaaaaaaa-0000-4000-8000-000000000000"}))
         for recipient in ("local_abc-123", "local_missing"):
             refused = self.run_cli("inbox", recipient, "write", "tester", "hello")
             self.assertEqual(refused.returncode, 2, refused.stderr)
-            self.assertIn("not a session ID", refused.stderr)
+            self.assertIn("Claude desktop session", refused.stderr)
+        self.assertNotEqual(self.run_cli("message", "claude", "local_missing", "hello").returncode, 0)
+        self.assertEqual(self.notes(), [])
 
     def test_fork_and_parent_each_receive_only_their_own_notes(self):
         parent, fork = SESSION, "99999999-8888-7777-6666-555555555555"
