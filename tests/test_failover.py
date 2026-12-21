@@ -681,6 +681,24 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(calls[-1][1:3], ["antigravity", "other-1"])
 
+    def test_a_resumed_session_keeps_its_account_after_the_route_drops_it(self):
+        (Path(self.temp.name) / "no-accounts.toml").write_text("[codex.first]\n[codex.second]\n")
+        rungs = ' { provider = "antigravity", model = "neon@latest", effort = "xhigh" }]\n'
+        self.routes.write_text('[route.design]\nrungs = [{ provider = "codex", model = "astra@latest", effort = "xhigh" },' + rungs)
+        self.run_helper({"codex:first": [0, "ok", "session: design-1\n"]}, "run", "--route", "design", "new", "read", "go")
+        # The route now pins the other account; the session still resumes where it started.
+        self.routes.write_text('[route.design]\nrungs = [{ provider = "codex:second", model = "astra@latest", effort = "xhigh" },'
+                               + rungs)
+        reply, calls = self.run_helper({}, "run", "--route", "design", "design-1", "read", "more")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(calls[-1][1:3], ["codex:first", "design-1"])
+        self.assertIn("stays on codex:first", reply.stderr)
+        # A route without the session's provider starts new rather than hand it the wrong session id.
+        self.routes.write_text('[route.design]\nrungs = [' + rungs.lstrip())
+        reply, calls = self.run_helper({}, "run", "--route", "design", "design-1", "read", "more")
+        self.assertEqual(calls[-1][1:3], ["antigravity", "new"])
+        self.assertIn("starting new with only this prompt", reply.stderr)
+
     def test_an_exhausted_devin_model_is_skipped_without_launching_devin(self):
         marks = Path(self.temp.name) / "devin-marks"
         marks.mkdir()

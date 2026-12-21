@@ -627,11 +627,35 @@ def route_session_owner(session: str) -> str:
         return ""
 
 
-def owner_first(candidates: list[Candidate], session: str) -> list[Candidate]:
-    """A resumed route session goes back to the pool that started it, when known."""
-    owner = route_session_owner(session) if session != "new" else ""
-    found = next((item for item in candidates if owner and item.provider_arg() == owner), None)
-    return [found] + [item for item in candidates if item is not found] if found is not None else candidates
+def session_owner(session: str, candidates: list[Candidate]) -> str:
+    """The pool a session belongs to: its route record, else the account it was recorded under."""
+    owner = route_session_owner(session)
+    for provider in dict.fromkeys(item.provider for item in candidates):
+        if owner:
+            break
+        account = accounts.lookup(provider, session)
+        owner = f"{provider}:{account}" if account else ""
+    return owner
+
+
+def owner_first(candidates: list[Candidate], session: str) -> tuple[list[Candidate], bool]:
+    """A resumed route session goes back to the pool that started it, when known, even after the route
+    stops listing that account. Returns the candidates and whether the first may resume the session."""
+    owner = session_owner(session, candidates) if session != "new" else ""
+    if not owner:
+        return candidates, True
+    found = next((item for item in candidates if item.provider_arg() == owner), None)
+    provider, _, account = owner.partition(":")
+    peer = next((item for item in candidates if item.provider == provider), None)
+    if found is None and peer is not None and account:
+        # A session keeps the account it started with; the route's accounts choose where new sessions start.
+        found = replace(peer, account=account)
+        candidates = [found] + candidates
+        print(f"failover: session {session} stays on {owner}, which route no longer lists", file=sys.stderr)
+    found = found or peer
+    if found is None:
+        return candidates, False
+    return [found] + [item for item in candidates if item is not found], True
 
 
 def apply_prefer(candidates: list[Candidate], prefer) -> list[Candidate]:
@@ -1266,7 +1290,7 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
             print(f"failover: trying {candidate.label()}", file=sys.stderr)
         if index > 0 and session != "new" and not noted:
             noted = True
-            print(f"failover: session {session} cannot move across providers; starting new with only this prompt",
+            print(f"failover: session {session} cannot move to another account or provider; starting new with only this prompt",
                   file=sys.stderr)
         tried += 1
         status, reply = attempt(cli, worksheet, candidate, this_session, access, prompt, remember, stream=stream)
@@ -1412,7 +1436,11 @@ def main(argv: list[str]) -> int:
                                  lowest_tier=options["lowest_tier"])
             if route["kind"] == "panel":
                 raise Failure(f"route '{options['route']}' is a panel; run its members with `jamsession route`")
-            candidates = owner_first(avoid(route["candidates"], options["avoid"]), session)
+            candidates, resumable = owner_first(avoid(route["candidates"], options["avoid"]), session)
+            if not resumable:
+                print(f"failover: session {session} is on a provider this route does not list; "
+                      "starting new with only this prompt", file=sys.stderr)
+                session = "new"
             min_usage = route["skip_below_usage"] if options["min_usage"] is None else options["min_usage"]
         else:
             if len(rest) != 6:
