@@ -346,7 +346,7 @@ case "${1:-help}" in
     if "$JAMSESSION_PROVIDER_BIN" auth status >/dev/null 2>&1; then
       printf 'authentication: ready\n'
     else
-      printf 'authentication: unavailable\n' >&2
+      printf 'authentication: unavailable (signed out or expired; sign in with: %sclaude auth login)\n' "${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR }" >&2
       exit 1
     fi
     ;;

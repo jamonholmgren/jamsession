@@ -1402,6 +1402,11 @@ check "Devin doctor reports status command failures as unavailable" contains "$s
 check "Devin doctor keeps failed authentication diagnostics out of captured output" equals "$stderr_file" $'authentication: unavailable\nRun devin auth status directly for details.'
 check "Devin doctor keeps failed authentication metadata out of stdout" equals "$stdout_file" DEVIN_VERSION
 
+printf '#!/bin/sh\n[ "$1" = --version ] && exit 0\n[ -n "$USER" ] && [ -n "$LOGNAME" ]\n' > "$FAKE_BIN/claude-needs-user"
+chmod +x "$FAKE_BIN/claude-needs-user"
+run_command env -u USER -u LOGNAME JAMSESSION_CLAUDE_BIN="$FAKE_BIN/claude-needs-user" "$ROOT/jamsession" doctor claude
+check "a cleaned environment still gives Claude the user name its login needs" contains "$stdout_file" "authentication: ready"
+
 run_command env JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" FAKE_DEVIN_AUTH_STATE=unexpected \
   "$ROOT/adapters/jamsession_devin" doctor
 check "Devin doctor fails when status output only resembles a login confirmation" test "$status" -eq 1

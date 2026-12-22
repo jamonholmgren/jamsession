@@ -3,6 +3,11 @@
 set -u
 
 JAMSESSION_VERSION="0.1.0-dev"
+# Claude finds its macOS login by $USER. launchd jobs and cleaned environments often drop it, and Claude then
+# reports a signed-in account as signed out, so restore both names before anything reads a login.
+USER="${USER:-$(id -un)}"
+LOGNAME="${LOGNAME:-$USER}"
+export USER LOGNAME
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ -z "${JAMSESSION_HOME:-}" ]; then
