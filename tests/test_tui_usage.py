@@ -542,6 +542,22 @@ class ClaudeModelPickerTests(unittest.TestCase):
             "sonnet 5.5 - Best for everyday tasks",
         )
 
+    def test_version_only_in_the_description_is_parsed(self):
+        screen = reader.Screen()
+        screen.feed("\r\n".join([
+            "Select model",
+            "\u276f 1. Default (recommended)  Use the default model (currently Opus 5.6)",
+            "  2. Opus  Opus 5.6 \u00b7 For complex work",
+            "  3. Haiku  Haiku 5.5 \u00b7 Fastest for quick answers",
+            "Enter to save",
+        ]))
+        self.assertEqual(
+            reader.visible_claude_models(screen),
+            "default - Use the default model (currently Opus 5.6)\n"
+            "opus 5.6 - Opus 5.6 \u00b7 For complex work\n"
+            "haiku 5.5 - Haiku 5.5 \u00b7 Fastest for quick answers",
+        )
+
     def test_legacy_footer_is_parsed(self):
         self.assertIsNotNone(reader.visible_claude_models(self.picker("Enter to set as default")))
         self.assertIsNotNone(reader.visible_claude_models(self.picker("s to use this session only \u00b7 Enter to save \u00b7 Esc to cancel")))

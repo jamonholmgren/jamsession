@@ -270,6 +270,10 @@ def visible_claude_models(screen: Screen) -> str | None:
             parts = re.split(r"\s{2,}", match.group(2), maxsplit=1)
             label = re.sub(r"\s*(?:\([^)]*\)|✔).*", "", parts[0]).strip().lower()
             description = parts[1] if len(parts) == 2 else parts[0]
+            # Newer pickers name only the family and put its version in the description.
+            version = re.match(rf"{re.escape(label)} \d+(?:\.\d+)?(?![\d.])", description, re.IGNORECASE)
+            if version:
+                label = version.group(0).lower()
             choices.append(f"{label} - {description}")
     footer = re.search(r"enter to (?:set as default|save)", text, re.IGNORECASE)  # the wording's case varies by release
     return "\n".join(choices) if len(choices) >= 2 and footer else None
