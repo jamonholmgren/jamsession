@@ -671,11 +671,20 @@ $requested_account
     if [ "$(cat "$TEMP_DIR/$slot.result")" = ok ]; then
       windows="$(cat "$TEMP_DIR/$slot.windows")"
       successes=$((successes + 1))
+      case "$provider:$windows" in
+        claude:*'"weekly_all"'*) ;;
+        claude:*)
+          printf "%-${width}s %-30s %s\n" "$label" "Current week (all models)" "could not be read" >>"$human_file"
+          label=""
+          ;;
+      esac
       printf '%s\n' "$windows" | sed 's/},{/}\n{/g' | while IFS= read -r window; do
         window_label="$(field_string "$window" label || true)"
         remaining="$(field_number "$window" remaining_percent || true)"
         reset="$(field_string "$window" reset_display || true)"
         observed="$(field_string "$window" observed_at || true)"
+        # The Fable week meters only Fable, so it shows only when nearly used up (FABLE_SHOWN_AT).
+        case "$window" in *'"weekly_fable"'*) [ "${remaining%%.*}" -le 10 ] 2>/dev/null || continue ;; esac
         [ -z "$observed" ] || reset="$reset [usage as of $observed]"
         printf "%-${width}s %-30s %-12s %s\n" "$label" "$window_label" "${remaining}%" "$reset" >>"$human_file"
         label=""

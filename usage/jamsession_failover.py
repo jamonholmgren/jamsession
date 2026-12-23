@@ -904,10 +904,17 @@ def is_short_window(window: dict) -> bool:
     return str(window.get("bucket_id") or "") == "current_session"
 
 
+def is_fable_window(window: dict) -> bool:
+    return "fable" in f"{window.get('bucket_id') or ''} {window.get('label') or ''}".lower()
+
+
 def quota_windows(provider: str, model: str, windows) -> list:
     """The windows that meter `model`. Antigravity meters Claude/GPT models and Gemini models in
-    separate groups (bucket ids start with the group name); other providers use every window."""
+    separate groups (bucket ids start with the group name). Claude's Fable week meters only Fable;
+    every Claude model counts toward its all-models week. Other providers use every window."""
     windows = [window for window in windows if isinstance(window, dict)]
+    if provider == "claude" and "fable" not in (model or "").lower():
+        return [window for window in windows if not is_fable_window(window)]
     if provider != "antigravity" or not model:
         return windows
     group = "claude_and_gpt" if re.search(r"claude|gpt|opus|sonnet|haiku|fable", model.lower()) else "gemini"

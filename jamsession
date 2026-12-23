@@ -777,7 +777,7 @@ run_with_worksheet() {
     { with_account_env "$adapter" run "$@" 2>&1 1>&3 3>&- | worksheet_tap "$WORKSHEET" "$provider" "$detail" "$prompt_file"
       status=${PIPESTATUS[0]}; } 3>&1
   fi
-  exit "$status"
+  exit_run "$status" "$2"
 }
 
 message_with_worksheet() {
@@ -923,17 +923,39 @@ account_adapter_hints() {
 # Bash 3.2 with nounset cannot expand an empty array, hence the ${a[@]+...} form.
 # One stderr line with the chosen account's cached usage. Reads the cache only;
 # a stale cache refreshes in the background for later launches.
-launch_usage_line() {
-  local helper="" candidate line
-  [ "${JAMSESSION_USAGE_LINE:-1}" != 0 ] || return 0
-  command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1 || return 0
+# usage_line_helper prints the accounts helper's path, or fails when usage lines are off.
+usage_line_helper() {
+  local candidate
+  [ "${JAMSESSION_USAGE_LINE:-1}" != 0 ] || return 1
+  command -v "${JAMSESSION_PYTHON_BIN:-python3}" >/dev/null 2>&1 || return 1
   for candidate in "$JAMSESSION_HOME/bin/jamsession_accounts.py" "$JAMSESSION_HOME/usage/jamsession_accounts.py" \
     "$SCRIPT_DIR/jamsession_accounts.py" "$SCRIPT_DIR/usage/jamsession_accounts.py"; do
-    [ -f "$candidate" ] && { helper="$candidate"; break; }
+    [ -f "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   done
-  [ -n "$helper" ] || return 0
-  line="$("${JAMSESSION_PYTHON_BIN:-python3}" "$helper" launch-usage "$PROVIDER" "${RESOLVED_ACCOUNT:--}" 2>/dev/null)" || return 0
+  return 1
+}
+
+# usage_line launch-usage|end-usage <model>
+usage_line() {
+  local helper line
+  helper="$(usage_line_helper)" || return 0
+  line="$("${JAMSESSION_PYTHON_BIN:-python3}" "$helper" "$1" "$PROVIDER" "${RESOLVED_ACCOUNT:--}" "$2" 2>/dev/null)" || return 0
   [ -z "$line" ] || printf 'jamsession: %s\n' "$line" >&2
+}
+
+# A failed run prints no closing usage line, so its own error stays last.
+exit_run() {
+  [ "$1" -ne 0 ] || usage_line end-usage "$2"
+  exit "$1"
+}
+
+# Runs the adapter in this process's place; the helper passes signals on and prints the closing usage line.
+launch_run() {
+  local helper
+  if helper="$(usage_line_helper)"; then
+    launch_exec "${JAMSESSION_PYTHON_BIN:-python3}" "$helper" run-then-usage "$PROVIDER" "${RESOLVED_ACCOUNT:--}" "$4" "$@"
+  fi
+  launch_exec "$@"
 }
 
 with_account_env() {
@@ -972,7 +994,7 @@ launch_recorded() {
   local status=0
   { with_account_env "$@" 2>&1 1>&3 3>&- | account_session_tap
     status=${PIPESTATUS[0]}; } 3>&1
-  exit "$status"
+  exit_run "$status" "$4"
 }
 
 validate_message_args() {
@@ -1227,9 +1249,10 @@ wrappers installs claude-<name> and codex-<name> in ~/.local/bin for every
 login account, on that account's own home.
 
 Every new or resumed run prints one line with the chosen account's usage from
-the usage cache. A cache older than 30 minutes (JAMSESSION_USAGE_TTL seconds)
-refreshes in the background; the run never waits. JAMSESSION_USAGE_LINE=0 hides
-the line and JAMSESSION_USAGE_REFRESH=0 stops the refresh.
+the usage cache, and another when it finishes. Claude shows its all-models week
+and any session limit; Fable's week shows only at 10% left or less. At the
+start, a cache older than 30 minutes (JAMSESSION_USAGE_TTL seconds) refreshes in
+the background; the run never waits. JAMSESSION_USAGE_LINE=0 hides both lines and JAMSESSION_USAGE_REFRESH=0 stops the refresh.
 
   jamsession run claude:personal new opus@latest high edit "..."
   JAMSESSION_CLAUDE_ACCOUNT=personal jamsession run claude new ...
@@ -1783,13 +1806,13 @@ case "$command_name" in
     case "$4" in read|edit) ;; *) die "access must be read or edit" ;; esac
     adapter="$(require_adapter "$PROVIDER")"
     if [ "$1" = new ]; then prepare_account new "$1"; else prepare_account resume "$1"; fi
-    launch_usage_line
+    usage_line launch-usage "$2"
     if [ -n "$WORKSHEET" ]; then
       run_with_worksheet "$adapter" "$PROVIDER" "$@"
     elif [ "$ACCOUNT_RECORD" -eq 1 ]; then
       launch_recorded "$adapter" run "$@"
     else
-      launch_exec "$adapter" run "$@"
+      launch_run "$adapter" run "$@"
     fi
     ;;
   route|tiers)

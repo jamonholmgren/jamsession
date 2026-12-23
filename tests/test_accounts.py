@@ -333,16 +333,55 @@ class LaunchUsageLineTests(AccountHarness):
         self.assertEqual(new.returncode, 0, new.stderr)
         lines = [line for line in new.stderr.splitlines() if line.startswith("jamsession: usage:")]
         self.assertEqual(lines, ["jamsession: usage: claude:personal Current week (all models): 72% left, "
-                                 "resets Nov 25 at 11am [just now]"])
+                                 "resets Nov 25 at 11am; Current session: 40% left, resets 3pm [just now]"])
+        ending = "usage at end: claude:personal Current week (all models): 72% left"
+        self.assertEqual(new.stderr.count(ending), 1, new.stderr)
         # A bare resume of a personal session reports the recorded account, not the default.
         resumed = self.jam("run", "claude", "sess-personal", "default", "default", "edit", "hi")
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         self.assertIn("usage: claude:personal Current week (all models): 72% left", resumed.stderr)
+        self.assertEqual(resumed.stderr.count(ending), 1, resumed.stderr)
         work = self.jam("run", "claude:work", "new", "default", "default", "edit", "hi")
         self.assertIn("usage: claude:work Current week (all models): 9% left, resets Nov 26 at 9am", work.stderr)
         quiet = self.jam("run", "claude:work", "new", "default", "default", "edit", "hi",
                          extra={"JAMSESSION_USAGE_LINE": "0"})
         self.assertNotIn("usage:", quiet.stderr)
+        self.assertNotIn("usage at end", quiet.stderr)
+
+    def test_fables_week_never_stands_in_for_the_all_models_week(self):
+        self.claude_accounts()
+        fable = {"bucket_id": "weekly_fable", "label": "Current week (Fable)", "window_minutes": 10080}
+        everything = {"bucket_id": "weekly_all", "label": "Current week (all models)", "window_minutes": 10080}
+        def usage(*windows):
+            self.write_cache([{"agent": "claude", "account": "personal", "status": "ok", "windows": list(windows)}])
+            return self.jam("run", "claude:personal", "new", "opus", "default", "edit", "hi").stderr
+        text = usage(dict(everything, remaining_percent=26), dict(fable, remaining_percent=3))
+        self.assertIn("(all models): 26% left", text)
+        self.assertNotIn("Fable", text)
+        text = usage(dict(fable, remaining_percent=51))
+        self.assertIn("all-models week could not be read", text)
+        self.assertNotIn("51%", text)
+        sys.path.insert(0, str(ROOT / "usage"))
+        import jamsession_failover as failover
+        windows = [dict(everything, remaining_percent=26), dict(fable, remaining_percent=3)]
+        left = lambda model, rows=windows: failover.governing_remaining(failover.quota_windows("claude", model, rows))
+        self.assertEqual(left("claude-opus-5-6"), 26)
+        self.assertEqual(left("fable@latest"), 3)
+        self.assertIsNone(left("opus@latest", windows[1:]))
+
+    def test_the_closing_usage_wrapper_keeps_status_and_passes_signals_on(self):
+        self.claude_accounts()
+        self.write_cache(self.usage_rows())
+        wrapper = [sys.executable, str(ROOT / "usage" / "jamsession_accounts.py"), "run-then-usage", "claude", "personal", "opus"]
+        failed = subprocess.run([*wrapper, "sh", "-c", "exit 75"], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual((failed.returncode, failed.stderr), (75, ""))
+        running = subprocess.Popen([*wrapper, "sh", "-c", "trap 'echo stopped; exit 7' TERM; echo ready; while :; do sleep 0.1; done"],
+                                   env=self.env, stdout=subprocess.PIPE, text=True)
+        self.assertEqual(running.stdout.readline(), "ready\n")
+        time.sleep(0.3)
+        running.terminate()
+        self.assertEqual(running.communicate(timeout=10)[0], "stopped\n")
+        self.assertEqual(running.returncode, 7)
 
     def test_a_stale_cache_refreshes_in_the_background_without_blocking(self):
         self.claude_accounts()
@@ -373,7 +412,7 @@ class LaunchUsageLineTests(AccountHarness):
         # The refresh cannot finish until the gate exists, so a launch that returns did not wait for it.
         first = self.jam("run", "claude:personal", "new", "default", "default", "edit", "hi", extra=extra)
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn("72% left, resets Nov 25 at 11am [2h ago; refreshing]", first.stderr)
+        self.assertIn("72% left, resets Nov 25 at 11am; Current session: 40% left, resets 3pm [2h ago; refreshing]", first.stderr)
         second = self.jam("run", "claude:personal", "new", "default", "default", "edit", "hi", extra=extra)
         self.assertIn("[2h ago]", second.stderr, "a second launch must not start another refresh")
         (self.root / "gate").write_text("")

@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -641,7 +642,7 @@ def cached_weekly_remaining(provider: str, account: str) -> float | None:
     if not chosen:
         return None
     import jamsession_failover as failover
-    return failover.governing_remaining(windows)
+    return failover.governing_remaining(failover.quota_windows(provider, "", windows))
 
 
 USAGE_TTL_SECONDS = 1800
@@ -734,11 +735,40 @@ def refresh_usage_in_background(provider: str) -> bool:
     return True
 
 
-def launch_usage(provider: str, account: str) -> str:
-    """One line for a run that is starting: this account's cached usage.
+FABLE_SHOWN_AT = 10  # percent left; above this Claude's Fable week is not the limit that matters
 
-    Reads the cache only. A missing or stale row starts a background refresh,
-    so the next launch shows newer numbers; this launch never waits for it.
+
+def _window_text(window: dict, provider: str = "") -> str:
+    reset = str(window.get("reset_display") or "").strip()
+    reset = f", resets {reset}" if reset and reset != "not exposed" else ""
+    name = str(window.get("label") or "").strip()
+    name = f"{name}: " if name and name != provider else ""
+    return f"{name}{window['remaining_percent']:g}% left{reset}"
+
+
+def _launch_windows(provider: str, model: str, windows: list) -> str:
+    """The long window that meters this run; Claude adds its session window when one is reported."""
+    import jamsession_failover as failover
+    usable = [w for w in failover.quota_windows(provider, model, windows)
+              if isinstance(w.get("remaining_percent"), (int, float)) and not isinstance(w.get("remaining_percent"), bool)]
+    if provider != "claude":
+        window = _governing_window(usable)
+        return _window_text(window, provider) if window else ""
+    fable = [w for w in usable if failover.is_fable_window(w)]
+    short = [w for w in usable if failover.is_short_window(w)]
+    long_window = _governing_window([w for w in usable if w not in fable and w not in short])
+    parts = [_window_text(long_window, provider) if long_window else "all-models week could not be read"]
+    if short:
+        parts.append(_window_text(min(short, key=lambda w: w["remaining_percent"]), provider))
+    parts += [_window_text(w, provider) for w in fable if w["remaining_percent"] <= FABLE_SHOWN_AT]
+    return "; ".join(parts)
+
+
+def launch_usage(provider: str, account: str, model: str = "", *, refresh: bool = True) -> str:
+    """One line for a run that is starting or has ended: this account's cached usage.
+
+    Reads the cache only. With `refresh`, a missing or stale row starts a background
+    refresh, so a later line shows newer numbers; this one never waits for it.
     """
     provider = canonical(provider)
     account = "" if account in ("", "-") else account
@@ -753,7 +783,7 @@ def launch_usage(provider: str, account: str) -> str:
     row = _cached_row(provider, account)
     age = _row_age(row)
     ttl = usage_ttl(provider)
-    refreshing = (age is None or age >= ttl) and refresh_usage_in_background(provider)
+    refreshing = refresh and (age is None or age >= ttl) and refresh_usage_in_background(provider)
     tail = "; refreshing" if refreshing else ""
     if row is None:
         return f"usage: {label} not cached yet{tail}"
@@ -763,14 +793,37 @@ def launch_usage(provider: str, account: str) -> str:
         if isinstance(err, dict) and err.get("code") == "usage_unknown":
             return f"usage: {label} usage unknown{when}"
         return f"usage: {label} unavailable at last check{when}"
-    window = _governing_window(row.get("windows") or [])
-    if window is None:
-        return f"usage: {label} no usage window reported{when}"
-    reset = str(window.get("reset_display") or "").strip()
-    reset = f", resets {reset}" if reset and reset != "not exposed" else ""
-    name = str(window.get("label") or "").strip()
-    name = f" {name}:" if name and name != provider else ""
-    return f"usage: {label}{name} {window['remaining_percent']:g}% left{reset}{when}"
+    shown = _launch_windows(provider, model, row.get("windows") or [])
+    return f"usage: {label} {shown or 'no usage window reported'}{when}"
+
+
+def end_usage(provider: str, account: str, model: str = "") -> str:
+    """The line printed after a finished run. "usage at end:" keeps it apart from the launch line."""
+    return launch_usage(provider, account, model, refresh=False).replace("usage:", "usage at end:", 1)
+
+
+def run_then_usage(provider: str, account: str, model: str, command: list[str]) -> int:
+    """Run the adapter in place of the caller's process, then print the cached usage line.
+
+    Signals sent to this process reach the adapter, as they did when the shell exec'd it. A failed
+    run prints no usage line, so its own error stays last.
+    """
+    process = subprocess.Popen(command)
+
+    def forward(number, _frame):
+        # A terminal already sends Ctrl-C to the whole group.
+        if number != signal.SIGINT or not sys.stderr.isatty():
+            process.send_signal(number)
+
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, forward)
+    status = process.wait()
+    if status == 0:
+        try:
+            print(f"jamsession: {end_usage(provider, account, model)}", file=sys.stderr)
+        except Exception:  # A usage line must never fail a finished run.
+            pass
+    return 128 - status if status < 0 else status
 
 
 def _below_account_floor(provider: str, item: Account) -> bool:
@@ -1378,6 +1431,13 @@ def _match_row(rows: list[dict] | None, provider: str, account: str, default: st
     return None
 
 
+def _hidden_fable(row: dict, window: dict) -> bool:
+    import jamsession_failover as failover
+    left = window.get("remaining_percent")
+    return (row.get("agent") == "claude" and failover.is_fable_window(window)
+            and isinstance(left, (int, float)) and left > FABLE_SHOWN_AT)
+
+
 def _usage_summary(row: dict | None) -> str:
     if row is None:
         return "usage: unread"
@@ -1389,7 +1449,7 @@ def _usage_summary(row: dict | None) -> str:
         return "usage: unavailable" + (f" ({message})" if message else "")
     parts = []
     for window in row.get("windows") or []:
-        if not isinstance(window, dict):
+        if not isinstance(window, dict) or _hidden_fable(row, window):
             continue
         remaining = window.get("remaining_percent")
         label = window.get("label") or "window"
@@ -1687,13 +1747,25 @@ def main(argv: list[str]) -> int:
             print(f"{key}={value}")
         return 0
     if command == "launch-usage":
-        if len(args) != 2:
-            raise AccountError("launch-usage needs <provider> <account|->")
+        if len(args) not in (2, 3):
+            raise AccountError("launch-usage needs <provider> <account|-> [model]")
         try:
             print(launch_usage(*args))
         except Exception:  # A usage line must never stop a launch.
             pass
         return 0
+    if command == "end-usage":
+        if len(args) not in (2, 3):
+            raise AccountError("end-usage needs <provider> <account|-> [model]")
+        try:
+            print(end_usage(*args))
+        except Exception:
+            pass
+        return 0
+    if command == "run-then-usage":
+        if len(args) < 4:
+            raise AccountError("run-then-usage needs <provider> <account|-> <model> <command...>")
+        return run_then_usage(args[0], args[1], args[2], args[3:])
     if command == "auth-overrides":
         if len(args) != 1:
             raise AccountError("auth-overrides needs <provider>")
