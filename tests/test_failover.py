@@ -175,6 +175,13 @@ class AdapterRefusalTests(unittest.TestCase):
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(reply.stdout, answer)
 
+    def test_a_one_line_json_answer_is_not_a_refusal(self):
+        for answer in ('{"prompt": "Only the words inside the quotation marks are theirs."}\n',
+                       '{"prompt": "Add a rate limit. ' + "Keep the rest as it is. " * 30 + '"}\n'):
+            reply = self.run_adapter("claude", 0, FAKE_STDOUT=answer)
+            self.assertEqual(reply.returncode, 0, reply.stderr)
+            self.assertEqual(reply.stdout, answer)
+
 
 class LatestTests(unittest.TestCase):
     def test_newest_version_wins_numerically(self):
