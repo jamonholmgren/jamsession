@@ -3,6 +3,7 @@
 # account for a provider is the default. Each env map applies to that one run.
 #
 # `skip_until = "2026-12-02T11:00:00-08:00"` skips an account in automated routes and failover until that time (explicit runs and resumed sessions still work).
+# `previous_env = { CODEX_HOME = "~/.codex" }` lets a Codex account that moved to a new home resume the sessions it left in the old one.
 #
 # [claude.work]
 # min_usage = 5

@@ -818,6 +818,24 @@ class CodexWorkspaceTests(AccountHarness):
         self.assertIn(f"CODEX_HOME={other}", failover.stdout)
         self.assertNotIn(str(work), failover.stdout)
 
+    def test_a_moved_account_resumes_old_sessions_in_their_old_home(self):
+        old, new = self.root / "codex-old", self.root / "codex-new"
+        for home, session in ((old, "sess-old"), (new, "sess-new")):
+            day = home / "sessions" / "2026" / "12" / "01"
+            day.mkdir(parents=True)
+            (day / f"rollout-2026-12-01T00-00-00-{session}.jsonl").write_text("{}\n")
+        self.write_accounts(
+            "[codex.personal]\n"
+            f'env = {{ CODEX_HOME = "{new}" }}\n'
+            f'previous_env = {{ CODEX_HOME = "{old}" }}\n'
+        )
+        for session, home in (("new", new), ("sess-new", new), ("sess-old", old), ("sess-unknown", new)):
+            ran = self.jam("run", "codex:personal", session, "default", "default", "edit", "hi")
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertIn(f"CODEX_HOME={home}", ran.stdout, session)
+        steer = self.jam("steer", "codex", "sess-old", "continue")
+        self.assertIn(f"CODEX_HOME={old}", steer.stdout)
+
 
 class CodexRecallTests(unittest.TestCase):
     def test_recall_searches_every_codex_home(self):

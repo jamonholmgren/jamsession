@@ -13,7 +13,7 @@ Claude Code CLI. Another backend is refused until a runner exists.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import datetime
 import fcntl
 import json
@@ -96,6 +96,7 @@ class Account:
     name: str
     env: dict[str, str]
     keychain_env: dict[str, str]
+    previous_env: dict[str, str] = field(default_factory=dict)
     monthly_budget_usd: float | None = None
     min_usage: float | None = None
     skip_until: datetime.datetime | None = None
@@ -285,6 +286,7 @@ def load() -> dict[str, list[Account]]:
                 name=str(name),
                 env=_string_map(path, f"{label}.env", body.get("env"), expand=True),
                 keychain_env=_string_map(path, f"{label}.keychain_env", body.get("keychain_env"), expand=False),
+                previous_env=_string_map(path, f"{label}.previous_env", body.get("previous_env"), expand=True),
                 monthly_budget_usd=_budget(path, label, body.get("monthly_budget_usd")),
                 min_usage=_min_usage(path, label, body.get("min_usage")),
                 skip_until=parse_timestamp(body.get("skip_until"), f"{path}: {label}.skip_until"),
@@ -1247,6 +1249,22 @@ def runtime_env(provider: str, account: str) -> dict[str, str]:
     return env
 
 
+def _previous_home_env(provider: str, account: str, session: str) -> dict[str, str]:
+    """`previous_env` when a Codex session was started before its account moved to a new CODEX_HOME, else {}."""
+    item = _account(provider, account)
+    if provider != "codex" or not item.previous_env or session in ("", "new") or not NAME.fullmatch(session):
+        return {}
+
+    def held(home: str) -> bool:
+        return bool(home) and any(
+            next(Path(home).glob(f"{folder}/rollout-*-{session}.jsonl"), None)
+            for folder in ("sessions/*/*/*", "archived_sessions"))
+
+    if held(item.env.get("CODEX_HOME", "")) or not held(item.previous_env.get("CODEX_HOME", "")):
+        return {}
+    return dict(item.previous_env)
+
+
 def prepare(kind: str, provider: str, session: str, named: str) -> tuple[str, bool, dict[str, str]]:
     """Return `(account, record_when_session_prints, env)`.
 
@@ -1285,6 +1303,8 @@ def prepare(kind: str, provider: str, session: str, named: str) -> tuple[str, bo
             raise Unavailable(f"{provider}:{account} is unavailable: {reason}")
         try:
             env = runtime_env(provider, account)
+            if kind != "new":
+                env.update(_previous_home_env(provider, account, session))
         except KeychainUnsafe as error:
             raise Unavailable(
                 f"{provider}:{account} is unavailable: keychain item {error.service} is not a single line") from None
@@ -1302,13 +1322,14 @@ def overlays(provider: str, session: str = "") -> list[dict[str, str]]:
     """
     provider, named = split_spec(provider)
     if named:
-        return [dict(_account(provider, named).env)]
+        item = _account(provider, named)
+        return [dict(env) for env in (item.env, item.previous_env) if env or env is item.env]
     found = load().get(provider, [])
     if not found:
         return [{}]
     recorded = lookup(provider, session)
     ordered = sorted(found, key=lambda item: item.name != recorded) if recorded else list(found)
-    return [dict(account.env) for account in ordered]
+    return [dict(env) for item in ordered for env in (item.env, item.previous_env) if env or env is item.env]
 
 
 def budget_fragment(provider: str, account: str) -> str:
