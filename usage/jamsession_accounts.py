@@ -1257,7 +1257,7 @@ def _previous_home_env(provider: str, account: str, session: str) -> dict[str, s
 
     def held(home: str) -> bool:
         return bool(home) and any(
-            next(Path(home).glob(f"{folder}/rollout-*-{session}.jsonl"), None)
+            next(Path(home).glob(f"{folder}/rollout-*-{session}.jsonl*"), None)  # Codex compresses older ones to .zst
             for folder in ("sessions/*/*/*", "archived_sessions"))
 
     if held(item.env.get("CODEX_HOME", "")) or not held(item.previous_env.get("CODEX_HOME", "")):
