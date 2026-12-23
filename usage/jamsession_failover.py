@@ -1229,9 +1229,10 @@ def devin_exhausted(model: str) -> bool:
     return time.time() - since < float(os.environ.get("JAMSESSION_DEVIN_EXHAUSTED_HOLD") or 3600)
 
 
-def skip_reason(candidate: Candidate, usage: Usage, min_usage: float) -> str:
+def skip_reason(candidate: Candidate, usage: Usage, min_usage: float, resuming: bool = False) -> str:
+    """Why this pool is passed over, or "". `skip_until` stops new sessions; a resume stays on its own pool."""
     try:
-        until_reason = accounts.skip_until_reason(candidate.provider, candidate.account)
+        until_reason = "" if resuming else accounts.skip_until_reason(candidate.provider, candidate.account)
     except accounts.AccountError:
         until_reason = ""
     if until_reason:
@@ -1288,7 +1289,8 @@ def run(candidates: list[Candidate], session: str, access: str, prompt: bytes, *
             print(f"failover: skipping {candidate.label()} ({blocked})", file=sys.stderr)
             continue
         # A resume keeps its own pool down to its last percent: a new session elsewhere loses the conversation.
-        reason = skip_reason(candidate, usage, 0 if index == 0 and session != "new" else min_usage)
+        resuming = index == 0 and session != "new"
+        reason = skip_reason(candidate, usage, 0 if resuming else min_usage, resuming)
         if reason:
             print(f"failover: skipping {candidate.label()} ({reason})", file=sys.stderr)
             continue

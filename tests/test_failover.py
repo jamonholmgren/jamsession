@@ -1067,6 +1067,19 @@ class FailoverRunTests(unittest.TestCase):
                 else:
                     os.environ[k] = v
 
+        # New sessions avoid the skipped account; a session it already holds resumes there.
+        sessions = root / "route-sessions"
+        sessions.mkdir(exist_ok=True)
+        (sessions / "sess-held").write_text("claude:personal")
+        one_paused = root / "one-paused.toml"
+        one_paused.write_text('[claude.personal]\nskip_until = "2026-12-02T11:00:00-08:00"\n[claude.work]\n', encoding="utf-8")
+        paused = {"JAMSESSION_ACCOUNTS": str(one_paused), "JAMSESSION_GROUPS": str(groups_file),
+                  "JAMSESSION_ROUTES": str(routes_file), "JAMSESSION_NOW": "2026-11-30T19:00:00-08:00"}
+        reply, calls = self.run_helper({}, "run", "--route", "lead", "new", "edit", "go", extra_env=paused)
+        self.assertEqual(calls[-1][1], "antigravity", reply.stderr)
+        reply, calls = self.run_helper({}, "run", "--route", "lead", "sess-held", "edit", "go", extra_env=paused)
+        self.assertEqual(calls[-1][1:3], ["claude:personal", "sess-held"], reply.stderr)
+
         # Naive timestamp without timezone offset is rejected.
         bad = root / "bad-accounts.toml"
         bad.write_text('[claude.personal]\nskip_until = "2026-12-02T11:00:00"\n', encoding="utf-8")
