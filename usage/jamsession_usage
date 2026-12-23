@@ -340,6 +340,8 @@ text_windows() {
   local provider="$1" text="$2" line heading="" used="" reset="not exposed" windows="" first=1 label bucket seen="|" observed=""
   while IFS= read -r line; do
     line="$(clean_text "$line")"
+    # Claude's screen adds "· day 7 of 7" after the reset time.
+    case "$provider:$line" in claude:Resets*) line="${line%% · *}" ;; esac
     case "$line" in 'Observed at: '*) observed="${line#Observed at: }"; continue ;; esac
     if [ -n "$used" ]; then
       case "$line" in

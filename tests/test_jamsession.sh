@@ -1065,6 +1065,10 @@ check "usage strips terminal escapes" sh -c "! grep -q $'\033' '$stdout_file'"
 check "usage JSON escapes provider backslashes" contains "$stdout_file" '4:30pm \\ local'
 check "usage parses percentages wrapped in terminal styling" contains "$stdout_file" '"bucket_id":"current_session"'
 
+printf 'Current week (all models)\n82%% used\nResets Dec 23 at 11am (America/Los_Angeles) · day 7 of 7\n' >"$ANSI_FIXTURES/claude.txt"
+run_command env JAMSESSION_USAGE_FIXTURE_DIR="$ANSI_FIXTURES" "$ROOT/jamsession" usage claude --json
+check "usage keeps only Claude's reset time from its screen" contains "$stdout_file" '"reset_display":"Dec 23 at 11am (America/Los_Angeles)"'
+
 CONFIG_CODEX="$TEMP_ROOT/configured-codex"
 cat >"$CONFIG_CODEX" <<EOF
 #!/bin/sh
