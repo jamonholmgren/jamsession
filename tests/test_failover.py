@@ -414,11 +414,11 @@ class FailoverRunTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_low_usage_pools_are_skipped_but_unmetered_and_unread_pools_are_not(self):
-        low = [{"agent": "devin", "status": "ok", "windows": [{"remaining_percent": 10}]}]
+        low = [{"agent": "devin", "status": "ok", "windows": [{"remaining_percent": 4}]}]
         reply, calls = self.run_helper({"claude": [REFUSAL, ""]},
                                        "run", "claude", "new", "claude-opus-5-5", "medium", "edit", "do it", usage=low)
         self.assertEqual([call[1] for call in calls], ["claude", "antigravity"])  # antigravity usage is unread
-        self.assertIn("skipping devin claude-opus-5-5 medium (usage 10% left", reply.stderr)
+        self.assertIn("skipping devin claude-opus-5-5 medium (usage 4% left", reply.stderr)
 
     def test_antigravity_skips_by_its_model_groups_weekly_window_only(self):
         usage = failover.Usage("jamsession", live=False)
@@ -634,7 +634,7 @@ class FailoverRunTests(unittest.TestCase):
         write("2000-01-01T00:00:00Z")
         self.assertEqual(self.balanced_order("chat", usage), ["codex", "antigravity"])
 
-    def test_a_balanced_claude_rung_moves_only_its_first_account(self):
+    def test_a_claude_rung_leads_with_its_best_account(self):
         self.write_groups(balance=2)
         (Path(self.temp.name) / "no-accounts.toml").write_text("[claude.personal]\n[claude.work]\n")
         self.routes.write_text('[route.chat]\ngroup = "daily"\n')
@@ -646,10 +646,20 @@ class FailoverRunTests(unittest.TestCase):
 
         reply, _ = self.run_helper({}, "route", "chat", usage=claude(60, 90))
         self.assertEqual([line.split()[0] for line in reply.stdout.splitlines()],
-                         ["claude:personal", "antigravity", "claude:work", "codex"], reply.stderr)
-        reply, _ = self.run_helper({}, "route", "chat", usage=claude(10, 95))  # personal out; work never leads
+                         ["claude:work", "antigravity", "claude:personal", "codex"], reply.stderr)
+        reply, _ = self.run_helper({}, "route", "chat", usage=claude(60, 3))  # work is under the 5% cutoff
         self.assertEqual([line.split()[0] for line in reply.stdout.splitlines()],
-                         ["antigravity", "claude:personal", "claude:work", "codex"], reply.stderr)
+                         ["claude:personal", "antigravity", "claude:work", "codex"], reply.stderr)
+        (Path(self.temp.name) / "no-accounts.toml").write_text('[claude.api]\nkind = "api"\n[claude.personal]\n[claude.work]\n')
+        reply, _ = self.run_helper({}, "route", "chat", usage=claude(6, 8))
+        order = [line.split()[0] for line in reply.stdout.splitlines()]
+        self.assertEqual([item for item in order if item.startswith("claude")], ["claude:work", "claude:personal", "claude:api"],
+                         "a paid API account goes after every plan account")
+        self.routes.write_text('[route.steady]\ngroup = "daily"\nbalance = false\n[route.chat]\ngroup = "daily"\nbalance = "accounts"\n')
+        providers = lambda name: list(dict.fromkeys(line.split()[0] for line in self.run_helper({}, "route", name, usage=claude(60, 90))[0].stdout.splitlines()))
+        self.assertLess(providers("steady").index("claude:personal"), providers("steady").index("claude:work"))
+        self.assertEqual([providers("chat")[0], *[item for item in providers("chat") if item.startswith("claude")][:2]],
+                         [providers("steady")[0], "claude:work", "claude:personal"], "providers keep the group's order; accounts do not")
 
     def test_a_balanced_rungs_route_starts_on_the_account_with_room(self):
         (Path(self.temp.name) / "no-accounts.toml").write_text("[codex.personal]\n[codex.work]\n")
@@ -807,7 +817,7 @@ class FailoverRunTests(unittest.TestCase):
         )
         usage = [
             {"agent": "claude", "status": "ok", "windows": [
-                {"remaining_percent": 10, "window_minutes": 10080, "bucket_id": "weekly"}]},
+                {"remaining_percent": 4, "window_minutes": 10080, "bucket_id": "weekly"}]},
             {"agent": "codex", "status": "ok", "windows": [
                 {"remaining_percent": 80, "window_minutes": 10080, "bucket_id": "weekly"}]},
             {"agent": "grok", "status": "ok", "windows": [

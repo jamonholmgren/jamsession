@@ -99,7 +99,7 @@ searches every logged session, oldest first.
 run. The first account listed for a provider is the default. A session keeps
 the account it started with; resume, message and steer reuse it, and naming
 a different account for that session is refused. With two or more accounts,
-failover tries them in that listed order. See `jamsession help accounts`.
+a new run takes the best one by usage. See `jamsession help accounts`.
 
 `providers` lists the installed provider adapters. `adapters` is an exact alias.
 `antigravity` runs Google's agy CLI; `agy` and `gemini` are aliases for it.
@@ -1260,10 +1260,11 @@ the background; the run never waits. JAMSESSION_USAGE_LINE=0 hides both lines an
 A new session records its account in ~/.agents/jamsession/session-accounts.json.
 Resume, message and steer use that account. Naming a different one is refused.
 
-With two or more accounts, failover tries them in the order listed. No pin is
+With two or more accounts, a new run tries first the one with over 10% left that
+resets soonest, then the most left, then a paid API account. No pin is
 required. A tiers via may still name an account, and those vias then set the
 order. One account, or no accounts file, leaves the provider argument unchanged.
-min_usage on an account replaces the 25% usage skip for that account.
+min_usage on an account replaces the 5% usage skip for that account.
 The skip reads the longest window. A 5-hour session window does not make an
 account unavailable when a weekly or monthly window is present. usage and
 accounts list show the weekly window first. Another account is accounts add,
@@ -1435,7 +1436,7 @@ that tier; never costlier ones.
 codex/gpt, gemini, grok, swe, wonder; another name matches a provider), for a
 second opinion from a different family.
 A route takes `allow_lower` or `lowest_tier` the same way. A pool `jamsession
-usage` shows below `--min-usage` percent (default 25) is skipped before it is
+usage` shows below `--min-usage` percent (default 5) is skipped before it is
 tried, including the one you named. `--min-usage 0` tries every pool. A via
 entry may set `account` so each login is its own pool. When every candidate
 refuses or is skipped, it exits 75 with "all routes refused" and prints no

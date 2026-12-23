@@ -33,10 +33,11 @@
 # expect = "cursor"
 # env = { GROK_HOME = "~/.grok" }
 #
-# With two or more accounts, failover tries them in this order. One account,
+# With two or more accounts, a new run tries the one with over 10% left that
+# resets soonest, then the most left, then a paid API account. One account,
 # or no accounts file, leaves the provider argument unchanged. A tiers via
 # may still name an account, and those vias then set the order. min_usage
-# replaces the 25% skip for that account. The skip reads the longest window,
+# replaces the 5% skip for that account. The skip reads the longest window,
 # not a 5-hour session window. Adding an account is `accounts add` plus, when
 # tiers name accounts, one via in that order.
 #

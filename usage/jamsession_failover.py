@@ -28,7 +28,7 @@ import jamsession_accounts as accounts  # noqa: E402
 
 REFUSAL = 75
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-DEFAULT_MIN_USAGE = 25.0
+DEFAULT_MIN_USAGE = 5.0
 # A 5-hour Claude session is 300 minutes. Anything up to 6 hours is that short
 # window. Weekly is 7 days; a monthly window is longer than that.
 SHORT_WINDOW_MINUTES = 360
@@ -325,7 +325,7 @@ def dedupe(candidates: list[Candidate]) -> list[Candidate]:
 
 
 def expand_accounts(candidates: list[Candidate], *, requested_first: bool) -> list[Candidate]:
-    """Walk a provider's accounts in file order when the tiers file does not name one.
+    """List a provider's accounts in file order when the tiers file does not name one; rank_accounts then orders them.
 
     Zero or one account leaves the provider argument unchanged. A via that
     names an account keeps that order instead of expanding.
@@ -357,7 +357,7 @@ def expand_accounts(candidates: list[Candidate], *, requested_first: bool) -> li
 
 
 def ladder(table: dict, provider: str, model: str, effort: str, allow_lower: bool = False,
-           lowest_tier: str = "", account: str = "") -> list[Candidate]:
+           lowest_tier: str = "", account: str = "", ranked: bool = False) -> list[Candidate]:
     """The requested run first, then the same model elsewhere, then the rest of its tier, then lower tiers
     when allowed.
 
@@ -365,7 +365,8 @@ def ladder(table: dict, provider: str, model: str, effort: str, allow_lower: boo
     account is the provider's default account, so a plain `claude` request is
     not tried again as an explicit default-account via. With two or more
     accounts and no via naming one, each unlabeled candidate becomes one
-    candidate per account, in file order.
+    candidate per account: in file order, or best first when `ranked`. An
+    account the caller named stays first.
     """
     first = Candidate(provider, model, effort, account=account)
     name = find_model(table, provider, model)
@@ -389,7 +390,10 @@ def ladder(table: dict, provider: str, model: str, effort: str, allow_lower: boo
         rest += [item for item in tier_rungs(table, tier) if item.name != name]
         for lower in lower_tiers(tier, allow_lower, lowest_tier):
             rest += tier_rungs(table, lower)
-    return expand_accounts(dedupe([first] + rest), requested_first=True)
+    candidates = expand_accounts(dedupe([first] + rest), requested_first=True)
+    if not ranked:
+        return candidates
+    return candidates[:1] + rank_accounts(candidates[1:]) if account else rank_accounts(candidates)
 
 
 # --- routes ----------------------------------------------------------------
@@ -478,8 +482,9 @@ def group_candidates(name: str) -> list[Candidate]:
 # --- balance ---------------------------------------------------------------
 # A group's `balance = N` makes its first N rungs peers. A new run starts on the peer
 # with over BALANCE_USE_FIRST percent left whose window resets soonest (use it before
-# it is lost), then the one with the most left. Only each peer's first pool moves, so a
-# plain `claude` rung still means personal, with work and api left as fallbacks.
+# it is lost), then the one with the most left. The accounts serving one rung are ordered the
+# same way first (rank_accounts), so a plain `claude` peer stands for its best account; only that
+# account moves, and the others stay as fallbacks. A paid API account goes after every plan.
 
 BALANCE_MAX_AGE = 4 * 3600  # an older cached row counts as unread
 BALANCE_USE_FIRST = 10.0
@@ -535,9 +540,11 @@ def reset_time(text: str, checked: float) -> float | None:
 
 def balance_rank(candidate: Candidate, usage: "Usage", min_usage: float) -> tuple:
     """Over BALANCE_USE_FIRST left: (0, soonest reset, -left), an unreadable reset after a known one;
-    then (1,) unread or stale, (2, -left) known but low, (3,) refused or below its floor.
+    then (1,) unread or stale, (2, -left) known but low, (3,) paid per use, (4,) refused or below its floor.
     Reads the usage cache only; a stale row starts the lock-guarded background refresh."""
     if rung_unavailable(candidate, usage, min_usage):
+        return (4,)
+    if accounts.is_paid(candidate.provider, candidate.account):
         return (3,)
     if not candidate.meter:
         return (1,)
@@ -569,6 +576,24 @@ def balance_order(heads: list[Candidate], min_usage: float) -> list[int]:
     usage = usage_snapshot()
     ranks = [balance_rank(item, usage, min_usage) for item in heads]
     return sorted(range(len(heads)), key=lambda index: ranks[index])
+
+
+def account_order(candidates: list[Candidate], min_usage: float = DEFAULT_MIN_USAGE) -> list[int]:
+    """Indices of `candidates` with the accounts that serve the same provider, model and effort best first, in the
+    places those accounts already hold. Everything else stays put."""
+    places: dict[tuple, list[int]] = {}
+    for index, item in enumerate(candidates):
+        places.setdefault((item.provider, item.model, item.effort), []).append(index)
+    order = list(range(len(candidates)))
+    for group in places.values():
+        if len(group) > 1:
+            for place, best in zip(group, balance_order([candidates[index] for index in group], min_usage)):
+                order[place] = group[best]
+    return order
+
+
+def rank_accounts(candidates: list[Candidate], min_usage: float = DEFAULT_MIN_USAGE) -> list[Candidate]:
+    return [candidates[index] for index in account_order(candidates, min_usage)]
 
 
 def balance(candidates: list[Candidate], rungs: list[Candidate], peers: int, min_usage: float,
@@ -814,7 +839,8 @@ def panel_from_ladder(candidates: list[Candidate], min_usage: float, size: int) 
 
 
 def expand_route(name: str, balanced: bool = True, allow_lower: bool = False, lowest_tier: str = "") -> dict:
-    """A route's candidates. `balanced` False keeps a group's rank order (a resumed session).
+    """A route's candidates. `balanced` False keeps a group's rank order and accounts.toml order (a resumed session);
+    so does the route's `balance = false`, while `balance = "accounts"` keeps only the providers in rank order.
     `allow_lower` and `lowest_tier` add the tiers below a tier route, as the route's own keys do."""
     path = os.environ.get("JAMSESSION_ROUTES")
     if name.startswith("group:"):  # a group runs as its own route; no routes file needed
@@ -827,6 +853,13 @@ def expand_route(name: str, balanced: bool = True, allow_lower: bool = False, lo
         raise Failure(f"route '{name}' is not in {path}; known: {', '.join(known)}")
     defaults = routes.get("defaults", {}) if isinstance(routes.get("defaults"), dict) else {}
     result = {"name": name, "skip_below_usage": float(route.get("skip_below_usage", defaults.get("skip_below_usage", DEFAULT_MIN_USAGE)))}
+    prefer = route.get("prefer")
+    named = isinstance(prefer, dict) and (prefer.get("account") or ":" in str(prefer.get("provider") or ""))
+    steady = not balanced or named or route.get("balance", True) is False  # keep the accounts in listed order
+
+    def order(found: list[Candidate]) -> list[Candidate]:
+        return found if steady else rank_accounts(found, result["skip_below_usage"])
+
     if "from_archetypes" in route:
         names = route["from_archetypes"]
         size = int(route.get("size", len(names) if isinstance(names, list) else 0))
@@ -843,9 +876,9 @@ def expand_route(name: str, balanced: bool = True, allow_lower: bool = False, lo
             group = tier_name(group)
         rungs, peers, pinned = load_group(group)
         rungs = tag_archetype(with_effort(rungs, route_effort(route)), f"group:{group}")
-        candidates = drop_skipped(expand_accounts(apply_prefer(rungs, route.get("prefer")), requested_first=False))
+        candidates = order(drop_skipped(expand_accounts(apply_prefer(rungs, prefer), requested_first=False)))
         # A preference, a panel, a route that opts out, or a resume keeps the group's order.
-        if balanced and not route.get("prefer") and "size" not in route and route.get("balance", True) is not False:
+        if balanced and not prefer and "size" not in route and route.get("balance", True) not in (False, "accounts"):
             candidates = balance(candidates, rungs, peers, result["skip_below_usage"], pinned)
         if "size" in route:
             size = int(route["size"])
@@ -856,18 +889,18 @@ def expand_route(name: str, balanced: bool = True, allow_lower: bool = False, lo
             if (allow_lower or route.get("allow_lower") or lowest) and group in tier_names():
                 lower = [item for tier in lower_tiers(group, True, lowest)
                          for item in tag_archetype(load_group(tier)[0], f"group:{tier}")]
-                candidates = dedupe(candidates + drop_skipped(expand_accounts(
-                    with_effort(lower, route_effort(route)), requested_first=False)))
+                candidates = dedupe(candidates + order(drop_skipped(expand_accounts(
+                    with_effort(lower, route_effort(route)), requested_first=False))))
             result.update(kind="ladder", candidates=candidates)
     elif "archetype" in route:
         archetype = route["archetype"]
         if not isinstance(archetype, str) or not archetype:
             raise Failure("archetype must be a name")
         candidates = tag_archetype(with_effort(archetype_candidates(archetype, routes), route_effort(route)), archetype)
-        result.update(kind="ladder", candidates=drop_skipped(expand_accounts(candidates, requested_first=False)))
+        result.update(kind="ladder", candidates=order(drop_skipped(expand_accounts(candidates, requested_first=False))))
     elif "rungs" in route:
-        candidates = drop_skipped(expand_accounts(
-            [rung(entry) for entry in active_entries(route["rungs"], f"route '{name}'")], requested_first=False))
+        candidates = order(drop_skipped(expand_accounts(
+            [rung(entry) for entry in active_entries(route["rungs"], f"route '{name}'")], requested_first=False)))
         peers = route.get("balance")
         if balanced and isinstance(peers, int) and not isinstance(peers, bool) and peers >= 2:
             # The first N pools, accounts expanded, are peers: a plain `codex` rung starts on whichever account has room.
@@ -1426,7 +1459,7 @@ def main(argv: list[str]) -> int:
             return 0
         if len(rest) != 3:
             raise Failure("tiers takes [<provider> <model> <effort>] [--allow-lower] [--json]")
-        candidates = avoid(ladder(table, *rest, allow_lower=options["allow_lower"], lowest_tier=options["lowest_tier"]),
+        candidates = avoid(ladder(table, *rest, allow_lower=options["allow_lower"], lowest_tier=options["lowest_tier"], ranked=True),
                            options["avoid"])
         if options["json"]:
             print(json.dumps([candidate_json(c) for c in candidates]))
@@ -1464,7 +1497,7 @@ def main(argv: list[str]) -> int:
             except accounts.AccountError as error:
                 raise Failure(str(error)) from None
             candidates = avoid(ladder(load_models(), provider, model, effort, options["allow_lower"],
-                                      options["lowest_tier"], account), options["avoid"])
+                                      options["lowest_tier"], account, ranked=session == "new"), options["avoid"])
             min_usage = DEFAULT_MIN_USAGE if options["min_usage"] is None else options["min_usage"]
         if access not in ("read", "edit"):
             raise Failure("access must be read or edit")

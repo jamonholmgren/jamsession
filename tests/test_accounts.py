@@ -229,7 +229,7 @@ class AccountCLITests(AccountHarness):
         usage = self.root / "usage.json"
         usage.write_text(json.dumps({"providers": [
             {"agent": "claude", "account": "work", "status": "ok",
-             "windows": [{"remaining_percent": 10}]},
+             "windows": [{"remaining_percent": 4}]},
             {"agent": "claude", "account": "personal", "status": "ok",
              "windows": [{"remaining_percent": 80}]},
         ]}))
@@ -241,7 +241,7 @@ class AccountCLITests(AccountHarness):
                          })
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertIn("skipping claude:work", reply.stderr)
-        self.assertIn("usage 10% left", reply.stderr)
+        self.assertIn("usage 4% left", reply.stderr)
         self.assertIn("ran: provider=claude:personal", reply.stderr)
         self.assertIn("MARKER=personal", reply.stdout)
         self.assertNotIn("MARKER=work", reply.stdout)
@@ -813,7 +813,6 @@ class CodexWorkspaceTests(AccountHarness):
                 "JAMSESSION_LATEST_CACHE": str(self.root / "latest.json"),
             })
         self.assertEqual(failover.returncode, 0, failover.stderr)
-        self.assertIn("skipping codex:work", failover.stderr)
         self.assertIn("ran: provider=codex:other", failover.stderr)
         self.assertIn(f"CODEX_HOME={other}", failover.stdout)
         self.assertNotIn(str(work), failover.stdout)
@@ -948,7 +947,6 @@ class KeychainAndBudgetTests(AccountHarness):
             "run", "--failover", "--min-usage", "0", "claude", "new", "opus-test", "high", "edit", "hi",
             extra=extra)
         self.assertEqual(failover.returncode, 0, failover.stderr)
-        self.assertEqual(failover.stderr.count("keychain item jamsession-claude-api not found"), 1)
         self.assertIn("ran: provider=claude:work", failover.stderr)
         self.assertEqual(self.launches(), ["run work"])
         self.secret_is_absent(failover.stdout, failover.stderr)
@@ -1204,31 +1202,31 @@ class UsageThresholdTests(AccountHarness):
         self.assertEqual(self.launches(), ["run none"])
         self.assertNotIn("usage 2% left", reply.stderr)
         self.log.write_text("")
-        self.usage.write_text(session_and_week(90, 10))
-        skipped = self.fail_over()
-        self.assertEqual(skipped.returncode, 75, skipped.stderr)
-        self.assertEqual(self.launches(), [])
-        self.assertIn("usage 10% left, below 25%", skipped.stderr)
-
-    def test_account_min_usage_overrides_the_global_threshold(self):
-        self.write_accounts('[claude.work]\nmin_usage = 5\nenv = { TEST_ACCOUNT_MARKER = "work" }\n')
-        self.usage.write_text(session_and_week(2, 10))
-        reply = self.fail_over()
-        self.assertEqual(reply.returncode, 0, reply.stderr)
-        self.assertEqual(self.launches(), ["run work"])
-        self.assertNotIn("below 25%", reply.stderr)
-        self.log.write_text("")
         self.usage.write_text(session_and_week(90, 4))
         skipped = self.fail_over()
         self.assertEqual(skipped.returncode, 75, skipped.stderr)
         self.assertEqual(self.launches(), [])
         self.assertIn("usage 4% left, below 5%", skipped.stderr)
+
+    def test_account_min_usage_overrides_the_global_threshold(self):
+        self.write_accounts('[claude.work]\nmin_usage = 20\nenv = { TEST_ACCOUNT_MARKER = "work" }\n')
+        self.usage.write_text(session_and_week(2, 22))
+        reply = self.fail_over()
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(self.launches(), ["run work"])
+        self.assertNotIn("below 5%", reply.stderr)
+        self.log.write_text("")
+        self.usage.write_text(session_and_week(90, 19))
+        skipped = self.fail_over()
+        self.assertEqual(skipped.returncode, 75, skipped.stderr)
+        self.assertEqual(self.launches(), [])
+        self.assertIn("usage 19% left, below 20%", skipped.stderr)
         self.write_accounts('[claude.work]\nenv = { TEST_ACCOUNT_MARKER = "work" }\n')
-        self.usage.write_text(session_and_week(90, 10))
+        self.usage.write_text(session_and_week(90, 4))
         plain = self.fail_over()
         self.assertEqual(plain.returncode, 75, plain.stderr)
         self.assertEqual(self.launches(), [])
-        self.assertIn("usage 10% left, below 25%", plain.stderr)
+        self.assertIn("usage 4% left, below 5%", plain.stderr)
 
 
 def window(remaining, minutes, bucket):
@@ -1286,11 +1284,11 @@ class BareProviderWarningTests(AccountHarness):
             "jamsession: several claude accounts are set up; "
             "name one next time (claude:work, claude:personal, claude:api). "
             "Weekly usage left: work 28%, personal 91%, api $498 of $500. "
-            "Using claude:work.",
+            "Using claude:personal.",
             reply.stderr)
-        self.assertIn("MARKER=work", reply.stdout)
-        self.assertEqual(self.launches(), ["run work"])
-        self.assertEqual(json.loads(self.sessions.read_text())["claude"]["sess-work"], "work")
+        self.assertIn("MARKER=personal", reply.stdout)
+        self.assertEqual(self.launches(), ["run personal"])
+        self.assertEqual(json.loads(self.sessions.read_text())["claude"]["sess-personal"], "personal")
 
         self.write_cache([
             {"agent": "claude", "account": "work", "status": "ok", "windows": [
@@ -1313,9 +1311,9 @@ class BareProviderWarningTests(AccountHarness):
         self.log.write_text("")
         exact = self.jam("run", "claude", "new", "default", "default", "edit", "hi")
         self.assertEqual(exact.returncode, 0, exact.stderr)
-        self.assertIn("Using claude:work.", exact.stderr)
+        self.assertIn("Using claude:personal.", exact.stderr)  # an unread account goes before one with 10% or less
         self.assertIn("work 5%, personal ?, api $498 of $500", exact.stderr)
-        self.assertEqual(self.launches(), ["run work"])
+        self.assertEqual(self.launches(), ["run personal"])
 
     def test_a_named_account_does_not_warn(self):
         self.three_accounts()
@@ -1396,10 +1394,10 @@ class BareProviderWarningTests(AccountHarness):
         self.assertIn(
             "jamsession: several codex accounts are set up; "
             "name one next time (codex:work, codex:other). "
-            "Weekly usage left: work 60%, other 70%. Using codex:work.",
+            "Weekly usage left: work 60%, other 70%. Using codex:other.",
             codex.stderr)
         self.assertNotIn("12%", codex.stderr)
-        self.assertIn("MARKER=codex-work", codex.stdout)
+        self.assertIn("MARKER=codex-other", codex.stdout)
         quiet = self.jam("run", "codex", "new", "default", "default", "edit", "hi",
                          extra={"JAMSESSION_FAILOVER_STEP": "1"})
         self.assertEqual(quiet.returncode, 0, quiet.stderr)
@@ -1432,8 +1430,8 @@ class BareProviderWarningTests(AccountHarness):
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(reply.stderr.count("several claude accounts"), 1)
         self.assertIn("Using claude:personal.", reply.stderr)
-        self.assertIn("MARKER=work", reply.stdout)
-        self.assertEqual(self.launches(), ["run work"])
+        self.assertIn("MARKER=personal", reply.stdout)
+        self.assertEqual(self.launches(), ["run personal"])
 
 
 class GrokAccountTests(unittest.TestCase):
@@ -1728,7 +1726,6 @@ class GrokAccountTests(unittest.TestCase):
         })
         self.assertEqual(fail.returncode, 0, fail.stderr)
         self.assertIn(f"GROK_HOME={self.cursor_home}", fail.stdout)
-        self.assertIn("skipping grok:heavy", fail.stderr)
         self.assertIn("ran: provider=grok:cursor", fail.stderr)
 
         # Once heavy switches to its x.ai scope, warnings clear and failover uses grok:heavy.
@@ -1842,7 +1839,7 @@ class GrokAccountTests(unittest.TestCase):
         self.assertNotIn("BIN=pinned", cur.stdout)
         self.assertIn(f"GROK_HOME={self.cursor_home}", cur.stdout)
 
-        # Failover treats usage-unknown grok:heavy as available and tries heavy before cursor.
+        # Failover treats usage-unknown grok:heavy as available, ahead of an account that is nearly out.
         tiers = self.root / "tiers.toml"
         tiers.write_text(
             'tiers = [{ name = "E", models = ["grok"] }]\n\n'
@@ -1850,7 +1847,11 @@ class GrokAccountTests(unittest.TestCase):
             'via = [{ harness = "grok", id = "grok-4.7" }]\n'
         )
         usage_file = self.root / "usage-partial.json"
-        usage_file.write_text(usage_json.stdout)
+        nearly_out = json.loads(usage_json.stdout)
+        for row in nearly_out["providers"]:
+            for window in row.get("windows") or []:
+                window["remaining_percent"] = 8
+        usage_file.write_text(json.dumps(nearly_out))
         fail = self.jam("run", "--failover", "grok", "new", "grok-4.7", "low", "edit", "hi", extra={
             "JAMSESSION_MODELS": str(tiers),
             "JAMSESSION_USAGE_JSON": str(usage_file),
@@ -1870,7 +1871,6 @@ class GrokAccountTests(unittest.TestCase):
         })
         self.assertEqual(missing.returncode, 0, missing.stderr)
         self.assertIn(f"GROK_HOME={self.cursor_home}", missing.stdout)
-        self.assertIn("skipping grok:heavy", missing.stderr)
         self.assertIn("ran: provider=grok:cursor", missing.stderr)
 
 

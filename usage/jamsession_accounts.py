@@ -324,6 +324,13 @@ def min_usage_for(provider: str, account: str) -> float | None:
     return None
 
 
+def is_paid(provider: str, account: str) -> bool:
+    """True for an API account, which is billed per use."""
+    provider = canonical(provider)
+    account = account or default_account(provider)
+    return any(item.name == account and item.kind == "api" for item in load().get(provider, []))
+
+
 def skip_until_reason(provider: str, account: str) -> str:
     """Why automated routing skips this account right now, or "" when active."""
     provider = canonical(provider)
@@ -841,13 +848,24 @@ def _below_account_floor(provider: str, item: Account) -> bool:
     return left is not None and left < floor
 
 
+def by_usage(provider: str, group: list[Account]) -> list[Account]:
+    """`group` in the order failover would try it; file order when that cannot load."""
+    try:
+        import jamsession_failover as failover
+        order = failover.balance_order([failover.Candidate(provider, "", "", account=item.name) for item in group],
+                                       failover.DEFAULT_MIN_USAGE)
+    except Exception:  # an order hint must never stop a run
+        return group
+    return [group[index] for index in order]
+
+
 def first_eligible(provider: str) -> str:
-    """First account in file order still above its min_usage and budget.
+    """Best account by usage (see by_usage) still above its min_usage and budget.
 
     An unknown weekly figure does not skip. "" means none qualify.
     """
     provider = canonical(provider)
-    for item in load().get(provider, []):
+    for item in by_usage(provider, load().get(provider, [])):
         try:
             reason = unavailable_reason(provider, item.name)
         except AccountError:

@@ -14,9 +14,9 @@ usage left, and fails over inside the tier (`--allow-lower` permits cheaper
 tiers). Name a provider and model only when the work needs one exact model,
 such as a panel seat that must be a different family; take it from the tier's
 rungs. `jamsession tiers` lists them; `groups.toml` holds them, best first.
-Claude rungs try the accounts in `accounts.toml` order (personal, then work,
-then api); a login account's `min_usage` replaces the 25% skip, using the
-weekly window.
+A provider's accounts go best first by usage (over 10% left and resetting
+soonest, then the most left, paid API last); an account's `min_usage`
+replaces the 5% skip, using the weekly window.
 
 ## Tiers
 

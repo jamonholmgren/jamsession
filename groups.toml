@@ -1,7 +1,7 @@
 # Model groups: Jamon's ranked fallback ladders, best first. The effort on each rung is its default.
 # A route names a group (`group = "daily"`, optional `prefer = { provider, model, effort }` to move one model
 # to the front); `group:<name>` also works wherever an archetype name or a route name is accepted.
-# A plain `claude` rung walks the accounts in accounts.toml order. models.toml says which harnesses serve each model.
+# A plain `claude` rung tries its accounts best first by usage (below), a paid API account last. models.toml says which harnesses serve each model.
 # `balance = N` makes the first N rungs peers: a new run starts on the one with over 10% left whose window
 # resets soonest, then the most left (cached reads; unread pools after known ones). Prefer, panels and resumes keep
 # this order, and a resume stays on its own pool to its last percent. Leading `first = true` rungs stay ahead of

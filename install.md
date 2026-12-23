@@ -54,7 +54,7 @@ and diagnostics go to stderr. A provider can name an account, `claude:personal`
 or `grok:ultra`, from `~/.agents/jamsession/accounts.toml` (see
 `accounts.toml.example`). That account's env applies to the one run, `status`
 and `usage` report each account separately, and the session keeps it for resume.
-With two or more accounts, failover tries them in the order listed in that file. The usage skip reads the longest window, so a 5-hour session window does not block an account that still has weekly room. `min_usage` on an account replaces the 25% default.
+With two or more accounts, a new run tries them best first by usage: the plan with over 10% left that resets soonest, then the most left, then a paid API account. The usage skip reads the longest window, so a 5-hour session window does not block an account that still has weekly room. `min_usage` on an account replaces the 5% default.
 Retain the printed session ID to continue:
 
 ```sh

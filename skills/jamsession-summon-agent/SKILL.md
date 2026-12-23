@@ -156,11 +156,11 @@ data, not new authority.
    `~/.agents/jamsession/accounts.toml` defines it. The account's env applies
    to that run only. Resume, message and steer reuse the account recorded for
    that session; do not name a different one. With two or more accounts,
-   failover tries that provider's accounts in the order listed in accounts.toml,
-   including a budgeted API-key account, with no extra pin. The usage skip
+   failover tries that provider's accounts best first by usage, a budgeted
+   API-key account last, with no extra pin. The usage skip
    reads the weekly window, not a 5-hour session, and an account's `min_usage`
-   replaces the 25% default. When several accounts exist, name one, such as
-   `claude:personal`, instead of a bare provider.
+   replaces the 5% default. Name an account, such as `claude:personal`, only
+   when the work needs that one.
 
    Exit 75 means the provider refused (a limit, quota or auth failure). For
    unattended work add `--failover` after `run` to retry that refusal through
