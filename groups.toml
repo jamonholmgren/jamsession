@@ -31,10 +31,9 @@ rungs = [
 ]
 
 [group.burn]  # Jamon 2026-12-09: use up prepaid and expiring pools first; quality sits between daily and efficient
-balance = 3  # the Grok pools: whichever resets soonest with over 10% left
+balance = 2  # the Grok pools: whichever resets soonest with over 10% left
 rungs = [
-  { provider = "grok:heavy", model = "grok@latest", effort = "high" },
-  { provider = "grok:cursor", model = "grok@latest", effort = "high" },
+  { provider = "grok:ultra", model = "grok@latest", effort = "high" },
   { provider = "grok:ir", model = "grok@latest", effort = "high" },
   { provider = "claude", model = "sonnet@latest", effort = "high" },
   { provider = "codex", model = "terra@latest", effort = "high" },

@@ -22,17 +22,10 @@
 # [codex.work]
 # env = { CODEX_HOME = "~/.codex" }
 #
-# # Pinned to 1.0.92 until Jamon unifies at the end of his billing period.
-# [grok.heavy]
-# min_usage = 5
-# expect = "xai"
-# bin = "~/.grok-heavy/bin/grok"
-# env = { GROK_HOME = "~/.grok-heavy" }
-#
-# [grok.cursor]
+# [grok.ultra]
 # min_usage = 5
 # expect = "cursor"
-# env = { GROK_HOME = "~/.grok-cursor" }
+# env = { GROK_HOME = "~/.grok-ultra" }
 #
 # [grok.ir]
 # min_usage = 5
