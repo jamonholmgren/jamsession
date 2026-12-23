@@ -63,7 +63,7 @@ class AntigravityQuotaTests(unittest.TestCase):
 
     def test_claude_print_usage_becomes_window_lines(self):
         result = reader.claude_print_text({"is_error": False, "result":
-            "You are currently using your subscription\n\nCurrent week (all models): 9% used · resets Dec 14 at 6am (America/Los_Angeles)\n"
+            "You are currently using your subscription\n\nCurrent week (all models): 9% used · day 7 of 7 · resets Dec 14 at 6am (America/Los_Angeles)\n"
             "Current week (Fable): 3% used · resets Dec 14 at 6am (America/Los_Angeles)\n  75%  Start fresh when you switch tasks"})
         self.assertEqual(result, 'Current week (all models)\n9% used\nResets: Dec 14 at 6am (America/Los_Angeles)\n'
                                  'Current week (Fable)\n3% used\nResets: Dec 14 at 6am (America/Los_Angeles)')

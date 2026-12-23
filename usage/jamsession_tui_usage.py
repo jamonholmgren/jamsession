@@ -461,7 +461,8 @@ def antigravity_json_usage(binary: str, timeout: int) -> str | None:
         return None
 
 
-CLAUDE_LINE = re.compile(r"^(Current session|Current week \([^)]*\)):\s*(\d+(?:\.\d+)?)% used(?:\s*·\s*resets\s+(.+))?$")
+# Claude adds parts between the percentage and the reset ("· day 7 of 7 ·"), so only those two are read.
+CLAUDE_LINE = re.compile(r"^(Current session|Current week \([^)]*\)):\s*(\d+(?:\.\d+)?)% used\b(?:.*?·\s*resets\s+(.+))?")
 
 
 def claude_print_text(payload) -> str | None:
