@@ -152,6 +152,7 @@ fetch models.toml models.toml
 fetch groups.toml groups.toml
 fetch adapters/_jamsession_adapter_common adapters/_jamsession_adapter_common
 fetch adapters/_jamsession_stream.py adapters/_jamsession_stream.py
+fetch adapters/_jamsession_claude_shell.sh adapters/_jamsession_claude_shell.sh
 fetch adapters/_jamsession_devin_acp.py adapters/_jamsession_devin_acp.py
 fetch adapters/_jamsession_codex_control.py adapters/_jamsession_codex_control.py
 for provider in $PROVIDERS; do
@@ -210,9 +211,10 @@ mkdir -p "$BIN_DIR" "$ADAPTER_DIR" "$SKILL_ROOT" "$LINK_DIR"
 # Rename into place so a reader never sees a half-written file.
 install_file() {
   temporary="$2.jamsession-new"
+  rm -f "$temporary"
   cp "$STAGE/$1" "$temporary"
   chmod "$3" "$temporary"
-  mv "$temporary" "$2"
+  mv -f "$temporary" "$2"  # never ask about a read-only target
 }
 
 install_file jamsession "$BIN_DIR/jamsession" 755
@@ -228,6 +230,7 @@ rm -f "$INSTALL_ROOT/tiers.toml"  # replaced by models.toml and the tiers in gro
 install_file groups.toml "$INSTALL_ROOT/groups.toml" 644
 install_file adapters/_jamsession_adapter_common "$ADAPTER_DIR/_jamsession_adapter_common" 644
 install_file adapters/_jamsession_stream.py "$ADAPTER_DIR/_jamsession_stream.py" 644
+install_file adapters/_jamsession_claude_shell.sh "$ADAPTER_DIR/_jamsession_claude_shell.sh" 444  # shared by every run, so nothing may append to it
 install_file adapters/_jamsession_devin_acp.py "$ADAPTER_DIR/_jamsession_devin_acp.py" 644
 install_file adapters/_jamsession_codex_control.py "$ADAPTER_DIR/_jamsession_codex_control.py" 644
 for provider in $PROVIDERS; do

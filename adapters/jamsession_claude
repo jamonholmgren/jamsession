@@ -228,6 +228,13 @@ main()
 run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
+  # Keeps a Bash command from waiting forever on input. A person's own env file stays in charge. Not on Windows,
+  # where a line that sets no variable stops Claude's PowerShell tool from reading any variable a hook saved.
+  case "$OSTYPE" in
+    msys*|cygwin*) ;;
+    *) [ -n "${CLAUDE_ENV_FILE+set}" ] || [ ! -f "$ADAPTER_DIR/_jamsession_claude_shell.sh" ] || \
+         export CLAUDE_ENV_FILE="$ADAPTER_DIR/_jamsession_claude_shell.sh" ;;
+  esac
 
   local session_id status provider_output provider_error output_format text_out accounts_py result_err="" streaming=0
   local -a args

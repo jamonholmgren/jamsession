@@ -822,7 +822,7 @@ def main() -> int:
     if provider == "muse":
         started = time.monotonic()
         try:
-            cli = subprocess.run([binary, "usage"], capture_output=True, text=True, timeout=min(timeout, 30), check=False)
+            cli = subprocess.run([binary, "usage"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=min(timeout, 30), check=False)
             text = muse_cli_usage_text(cli.stdout) if cli.returncode == 0 else None
         except (OSError, subprocess.TimeoutExpired):
             text = None

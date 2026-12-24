@@ -11,14 +11,14 @@ unset JAMSESSION_HOME JAMSESSION_ADAPTER_DIR JAMSESSION_CONFIG JAMSESSION_SKILL_
   JAMSESSION_GROK_BIN JAMSESSION_COPILOT_BIN JAMSESSION_DEVIN_BIN JAMSESSION_MUSE_BIN \
   JAMSESSION_ANTIGRAVITY_BIN \
   JAMSESSION_CODEX_CONTROL_SOCKET JAMSESSION_PYTHON_BIN \
-  CLAUDE_CONFIG_DIR CODEX_HOME GROK_HOME \
+  CLAUDE_CONFIG_DIR CLAUDE_ENV_FILE CODEX_HOME GROK_HOME \
   JAMSESSION_CLAUDE_ACCOUNT JAMSESSION_CODEX_ACCOUNT JAMSESSION_CURSOR_ACCOUNT \
   JAMSESSION_GROK_ACCOUNT JAMSESSION_COPILOT_ACCOUNT JAMSESSION_DEVIN_ACCOUNT \
   JAMSESSION_MUSE_ACCOUNT JAMSESSION_ANTIGRAVITY_ACCOUNT \
   JAMSESSION_SECURITY_BIN JAMSESSION_SPEND \
   JAMSESSION_ACCOUNT_KIND JAMSESSION_ACCOUNT_NAME JAMSESSION_ACCOUNT_BACKEND \
   JAMSESSION_ACCOUNT_PROVIDER JAMSESSION_MODELS JAMSESSION_FAILOVER_STEP \
-  JAMSESSION_USAGE_CACHE JAMSESSION_STREAM JAMSESSION_STREAM_CLI
+  JAMSESSION_USAGE_CACHE JAMSESSION_STREAM JAMSESSION_STREAM_CLI JAMSESSION_AUTH_UNSET
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/jamsession-test.XXXXXX")"
@@ -329,6 +329,7 @@ if [ "${1:-}" = agents ]; then
   exit "${FAKE_AGENTS_EXIT:-0}"
 fi
 printf '%s\n' "$*" >"$FAKE_LOG"
+printf '%s\n' "${CLAUDE_ENV_FILE:-unset}" >"$FAKE_LOG.envfile"
 for last_argument do :; done
 printf '%s' "$last_argument" >"$FAKE_LOG.last"
 case " $* " in
@@ -612,6 +613,26 @@ check "the size report stays off stdout" equals "$stdout_file" CLAUDE_RESULT
 run_command env HOME="$SIZE_HOME" FAKE_LOG="$LOG" JAMSESSION_CLAUDE_BIN="$FAKE_BIN/claude" \
   "$ROOT/jamsession" run claude new default default read prompt
 check "a session without token data says so plainly" contains "$stderr_file" "session-size: unavailable"
+CLAUDE_SHELL="$ROOT/adapters/_jamsession_claude_shell.sh"
+check "a Claude run names the shell guard" equals "$LOG.envfile" "$CLAUDE_SHELL"
+run_command env HOME="$SIZE_HOME" FAKE_LOG="$LOG" JAMSESSION_CLAUDE_BIN="$FAKE_BIN/claude" CLAUDE_ENV_FILE=/mine.sh \
+  "$ROOT/jamsession" run claude new default default read prompt
+check "a person's own Claude env file wins" equals "$LOG.envfile" /mine.sh
+# Claude Code leaves an open, silent socket as the input of a command that redirects input anywhere.
+run_command python3 - "$CLAUDE_SHELL" <<'PY'
+import socket, subprocess, sys
+quiet, _writer = socket.socketpair()
+for shell in ("bash", "sh", "zsh"):
+    try:
+        ran = subprocess.run([shell, "-c", '. "$1"; cat; cat <<E\nkept\nE\necho piped | cat', shell, sys.argv[1]],
+                             stdin=quiet, capture_output=True, text=True, timeout=5)
+    except FileNotFoundError:
+        continue  # zsh is optional on Linux
+    assert ran.stdout == "kept\npiped\n", (shell, ran)
+ran = subprocess.run(["sh", "-c", '. "$1"; cat', "sh", sys.argv[1]], input="real pipe", capture_output=True, text=True, timeout=5)
+assert ran.stdout == "real pipe", ran
+PY
+check "the shell guard ends a read of a silent socket and keeps heredocs and pipes" test "$status" -eq 0
 run_command env HOME="$SIZE_HOME" FAKE_LOG="$LOG" JAMSESSION_CODEX_BIN="$FAKE_BIN/codex" \
   "$ROOT/jamsession" run codex new default default read prompt
 check "Codex reports the latest call, not cumulative usage" contains "$stderr_file" "session-size: 1234 tokens"
@@ -930,6 +951,10 @@ check "Muse usage is read through its native protocol" contains "$stdout_file" '
 check "Muse window quota is normalized" contains "$stdout_file" '"remaining_percent":81.5'
 check "Muse weekly quota is normalized" contains "$stdout_file" '"remaining_percent":68'
 check "Muse handshake precedes quota reading" equals "$MUSE_REQUESTS" $'initialize\ninitialized\nusage/read'
+run_command env JAMSESSION_MUSE_BIN="$MUSE_USAGE_HOST" FAKE_MUSE_REQUESTS="$MUSE_REQUESTS" python3 -c 'import socket, subprocess, sys
+quiet, _writer = socket.socketpair()
+sys.exit(subprocess.run(sys.argv[1:], stdin=quiet).returncode)' "$ROOT/jamsession" usage muse --json
+check "Muse usage does not wait on the caller's silent input" contains "$stdout_file" '"agent":"muse","status":"ok"'
 run_command env JAMSESSION_MUSE_BIN="$MUSE_USAGE_HOST" FAKE_MUSE_REQUESTS="$MUSE_REQUESTS" FAKE_MUSE_USAGE=empty "$ROOT/jamsession" usage muse --json
 check "Muse empty observations are not fabricated as unused quota" contains "$stdout_file" '"code":"usage_not_observed"'
 check "Muse missing observations preserve unavailable status" test "$status" -eq 1
@@ -1743,6 +1768,8 @@ check "installer installs Devin's adapter" test -x "$INSTALL_HOME/.agents/jamses
 check "installer installs Muse's adapter" test -x "$INSTALL_HOME/.agents/jamsession/adapters/jamsession_muse"
 check "installer installs Antigravity's adapter" test -x "$INSTALL_HOME/.agents/jamsession/adapters/jamsession_antigravity"
 check "installer includes Codex's native control helper" test -f "$INSTALL_HOME/.agents/jamsession/adapters/_jamsession_codex_control.py"
+check "installer includes the Claude shell guard" cmp -s "$ROOT/adapters/_jamsession_claude_shell.sh" "$INSTALL_HOME/.agents/jamsession/adapters/_jamsession_claude_shell.sh"
+check "nothing can append to the installed Claude shell guard" test -z "$(find "$INSTALL_HOME/.agents/jamsession/adapters/_jamsession_claude_shell.sh" -perm -200)"
 check "installer includes the shared stream helper" cmp -s "$ROOT/adapters/_jamsession_stream.py" "$INSTALL_HOME/.agents/jamsession/adapters/_jamsession_stream.py"
 check "installer links the command" test -L "$INSTALL_HOME/.local/bin/jamsession"
 check "installer installs the accounts helper" test -x "$INSTALL_HOME/.agents/jamsession/bin/jamsession_accounts.py"
