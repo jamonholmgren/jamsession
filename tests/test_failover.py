@@ -160,6 +160,22 @@ class AdapterRefusalTests(unittest.TestCase):
         reply = self.run_adapter("claude", 0, FAKE_STDOUT="You've hit your spend limit · resets 3pm\n")
         self.assertEqual(reply.returncode, REFUSAL)
 
+    def test_a_safeguard_stop_is_named_and_never_becomes_a_refusal(self):
+        stop = ("API Error: Fable's safeguards flagged this message (https://example.com/aup).\n\n"
+                "Try rephrasing the request in a new session or change your model.\n\nDetails: `[general_harms]`\n\n"
+                "Request ID: req_1\n\nMessage ID: msg_1\n")
+        reply = self.run_adapter("claude", 1, FAKE_STDOUT=stop)
+        self.assertEqual(reply.returncode, 1, reply.stderr)  # 75 would send the prompt to another model
+        self.assertRegex(reply.stderr, r"(?m)^safeguard: .*\(general_harms\)")
+        self.assertNotIn("refusal:", reply.stderr)
+        for status, answer in ((0, stop), (1, "The log says:\n" + stop)):  # an answer, or a failure that quotes one
+            with self.subTest(status=status):
+                self.assertNotIn("safeguard:", self.run_adapter("claude", status, FAKE_STDOUT=answer).stderr)
+        event = json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": stop}) + "\n"
+        streamed = self.run_adapter("claude", 1, FAKE_STDOUT=event, JAMSESSION_STREAM="1")
+        self.assertNotIn(streamed.returncode, (0, REFUSAL), streamed.stderr)
+        self.assertEqual(streamed.stderr.count("safeguard: "), 1, streamed.stderr)
+
     def test_an_adapter_resolves_family_at_latest_before_launching(self):
         env = dict(self.env, FAKE_MODELS="* grok-4.7 (default)\n- grok-4.7-build-fast\n- grok-4.6",
                    FAKE_ECHO_ARGS="1", JAMSESSION_LATEST_CACHE=str(Path(self.temp.name) / "latest.json"))
