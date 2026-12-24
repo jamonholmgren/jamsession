@@ -7,8 +7,8 @@
 # accounts in accounts.toml, and no via here naming an account, failover tries
 # that provider's accounts best first by usage, each as its own usage pool.
 # A via may still name an account, for example
-# `{ harness = "claude", account = "personal", id = "opus@latest" }`; those
-# vias then set the order. This shipped file names no account. An account's
+# `{ harness = "claude", account = "personal", id = "opus@latest" }`; only
+# named accounts are then tried, best first too. This shipped file names no account. An account's
 # `min_usage` replaces the 5% skip for that account, using the longest
 # window rather than a 5-hour session window. `id` is
 # `<family>@latest`: each harness's newest listed ID in that family, so this
