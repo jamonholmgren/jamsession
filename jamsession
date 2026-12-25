@@ -66,7 +66,7 @@ Usage:
   jamsession recall <provider> <session> [query] [options]
   jamsession recall --worksheet <path> [query] [options]
   jamsession inbox <recipient-id> <read|write <sender-id> [--expires <spec>] <note>>
-  jamsession inbox --broadcast <project> <write <sender-id> --expires <spec> <note>|list|end <id>>
+  jamsession inbox --broadcast <project> <write <sender-id> --expires <spec> --subject <90 chars max> <note>|list|end <id>>
   jamsession hooks <install|check> [project]
   jamsession watch <file> <text> [<provider> <session>] [--timeout <seconds>]
   jamsession list <provider> [count]
@@ -1470,7 +1470,7 @@ EOF
       cat <<'EOF'
 Usage: jamsession inbox <recipient-id> write <sender-id> [--expires <spec>] <note>
        jamsession inbox <recipient-id> read
-       jamsession inbox --broadcast <project> write <sender-id> --expires <spec> <note>
+       jamsession inbox --broadcast <project> write <sender-id> --expires <spec> --subject <subject> <note>
        jamsession inbox --broadcast [<project>] list
        jamsession inbox --broadcast <project> end <id>
 
@@ -1487,6 +1487,10 @@ Broadcasts are stored once per project (git origin repo name, common dir, or
 project folder, case-insensitive; all checkouts of a repo match) and delivered
 once per session ID, including sessions started later. Pass a project name or a
 checkout path. `end <id>` removes a broadcast and its delivery markers early.
+
+Broadcasts require `--subject`, 90 characters max; a longer one is refused.
+Sessions see only the ID, sender and subject, and read the note's file if it
+bears on their task, so say what changed and who it affects.
 
 Storage: ~/.agents/jamsession/inbox/ (direct notes, archive/, broadcasts/).
 Unrelated files and symlinks are left alone; symlink directories are refused.

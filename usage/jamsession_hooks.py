@@ -329,8 +329,12 @@ def cleanup_inbox(root, now=None, quiet=False):
     cleanup_broadcasts(root, now=now, quiet=quiet)
 
 
-def broadcast_subject(body):
-    """A broadcast's first sentence on one line, cut to BROADCAST_SUBJECT_CHARS."""
+def broadcast_subject(path):
+    """A broadcast's Subject header; one written without it gives its first sentence, cut to the same limit."""
+    subject = read_headers(path).get("Subject")
+    if subject:
+        return subject
+    body = read_note_body(path)
     text = " ".join(body.split())
     match = re.match(r"(.+?[.!?])(?:\s|$)", text)
     subject = match.group(1) if match else text
@@ -380,7 +384,7 @@ def broadcast_deliver(root, session, cwd):
             continue
         try:
             sender = read_headers(entry).get("From", "")
-            subject = broadcast_subject(read_note_body(entry))
+            subject = broadcast_subject(entry)
             if not seen_dir.exists():
                 seen_dir.mkdir(mode=0o700, exist_ok=True)
             fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -468,7 +472,9 @@ def broadcast_command(argv):
         return 0
 
     if action == "write":
-        expires_spec = None
+        write_usage = ("inbox --broadcast <project> write needs <sender-id> --expires <spec> "
+                       f"--subject <{BROADCAST_SUBJECT_CHARS} characters max> <note>")
+        options = {"--expires": None, "--subject": None}
         positional = []
         i = 0
         end_opts = False
@@ -479,31 +485,37 @@ def broadcast_command(argv):
                     end_opts = True
                     i += 1
                     continue
-                if arg == "--expires":
-                    if i + 1 >= len(rest):
-                        return usage_error("broadcast --expires needs a duration or ISO timestamp")
-                    if expires_spec is not None:
-                        return usage_error("broadcast accepts only one --expires option")
-                    expires_spec = rest[i + 1]
-                    i += 2
-                    continue
-                if arg.startswith("--expires="):
-                    if expires_spec is not None:
-                        return usage_error("broadcast accepts only one --expires option")
-                    expires_spec = arg.split("=", 1)[1]
+                name, has_value, value = arg.partition("=")
+                if name in options:
+                    if options[name] is not None:
+                        return usage_error(f"broadcast accepts only one {name} option")
+                    if not has_value:
+                        i += 1
+                        if i >= len(rest):
+                            return usage_error(f"broadcast {name} needs a value; {write_usage}")
+                        value = rest[i]
+                    options[name] = value
                     i += 1
                     continue
             positional.append(arg)
             i += 1
         if len(positional) != 2:
-            return usage_error("inbox --broadcast <project> write needs <sender-id> --expires <spec> <note>")
+            return usage_error(write_usage)
         sender, note = positional
         if not ID_RE.fullmatch(sender):
             return usage_error("inbox sender ID must contain only letters, numbers, underscores and hyphens")
         if not note:
             return usage_error("inbox note must not be empty")
+        expires_spec = options["--expires"]
         if expires_spec is None:
             return usage_error("broadcast write requires --expires (max 7d)")
+        subject = " ".join((options["--subject"] or "").split())
+        if not subject:
+            return usage_error(f"broadcast write requires --subject, {BROADCAST_SUBJECT_CHARS} characters max: "
+                               "sessions see only the subject and read the note if it bears on their task")
+        if len(subject) > BROADCAST_SUBJECT_CHARS:
+            return usage_error(f"broadcast --subject is {len(subject)} characters; "
+                               f"the maximum is {BROADCAST_SUBJECT_CHARS}")
         now = datetime.now(timezone.utc)
         try:
             expires_dt = parse_expiry(expires_spec, now=now, max_seconds=MAX_BROADCAST_TTL)
@@ -520,7 +532,7 @@ def broadcast_command(argv):
         target = pdir / f"{bid}.txt"
         tmp = pdir / f".broadcast-tmp-{os.getpid()}-{suffix}"
         body = (f"Broadcast: {bid}\nProject: {project}\nFrom: {sender}\n"
-                f"Sent: {stamp}\nExpires: {expires_iso}\n\n{note}\n")
+                f"Sent: {stamp}\nExpires: {expires_iso}\nSubject: {subject}\n\n{note}\n")
         try:
             fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -563,7 +575,7 @@ def _broadcast_list(broot, project):
             headers = read_headers(entry)
             preview = " ".join(read_note_body(entry).splitlines())
             print(f"{bid}\t{pdir.name}\tfrom={headers.get('From', '')}\t"
-                  f"expires={headers.get('Expires', '')}\t{preview}")
+                  f"expires={headers.get('Expires', '')}\tsubject={broadcast_subject(entry)}\t{preview}")
     return 0
 
 

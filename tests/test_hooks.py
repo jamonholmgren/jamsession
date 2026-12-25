@@ -269,7 +269,7 @@ class HookHarness(unittest.TestCase):
 
         # Write broadcast once using project name (mixed case).
         wr = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie",
-                          "--expires", "12h", "Release freeze on main")
+                          "--expires", "12h", "--subject", "Release freeze on main", "Release freeze on main")
         self.assertEqual(wr.returncode, 0, wr.stderr)
         bid = wr.stdout.strip()
         self.assertTrue(bid)
@@ -311,7 +311,7 @@ class HookHarness(unittest.TestCase):
 
     def test_expired_broadcast_is_not_delivered_and_cleanup_removes_markers(self):
         wr = self.run_cli("inbox", "--broadcast", str(self.project), "write", "archie",
-                          "--expires", "2h", "Temporary pause")
+                          "--expires", "2h", "--subject", "Temporary pause", "Temporary pause")
         self.assertEqual(wr.returncode, 0, wr.stderr)
         bid = wr.stdout.strip()
         bdir = self.home / ".agents" / "jamsession" / "inbox" / "broadcasts" / "recipient"
@@ -331,18 +331,36 @@ class HookHarness(unittest.TestCase):
         self.assertFalse((bdir / f"{bid}.seen").exists())
 
     def test_broadcast_delivers_subject_line_and_keeps_full_text_in_its_file(self):
-        note = ("Deck headers are cached now. Rebase GSO-1-ONE onto main to pick up the fix.\n"
-                + "Long detail that a session reads only when it matters. " * 20)
-        wr = self.run_cli("inbox", "--broadcast", str(self.project), "write", "doctor", "--expires", "2h", note)
+        note = "Rebase GSO-1-ONE onto main. " + "Long detail that a session reads only when it matters. " * 20
+        wr = self.run_cli("inbox", "--broadcast", str(self.project), "write", "doctor", "--expires", "2h",
+                          "--subject", "Deck headers\nare cached now", note)
         self.assertEqual(wr.returncode, 0, wr.stderr)
         bid = wr.stdout.strip()
         out = self.hook(SESSION)
-        self.assertIn(f"- {bid} from doctor: Deck headers are cached now.", out)
+        self.assertIn(f"- {bid} from doctor: Deck headers are cached now", out)
         self.assertIn("cat ~/.agents/jamsession/inbox/broadcasts/recipient/<id>.txt", out)
         self.assertNotIn("Rebase GSO-1-ONE", out)
         self.assertNotIn("Long detail", out)
         bfile = self.home / ".agents" / "jamsession" / "inbox" / "broadcasts" / "recipient" / f"{bid}.txt"
         self.assertIn("Long detail", bfile.read_text())
+        self.assertIn("subject=Deck headers are cached now\t",
+                      self.run_cli("inbox", "--broadcast", str(self.project), "list").stdout)
+
+        # A broadcast written before subjects existed falls back to its first sentence.
+        bfile.write_text(bfile.read_text().replace("Subject: Deck headers are cached now\n", ""))
+        self.assertIn(f"- {bid} from doctor: Rebase GSO-1-ONE onto main.\n",
+                      self.hook("bbbbbbbb-2222-4222-8222-000000000003") + "\n")
+
+    def test_broadcast_requires_a_subject_of_at_most_90_characters(self):
+        write = ("inbox", "--broadcast", str(self.project), "write", "archie", "--expires", "2h")
+        for extra in ((), ("--subject", " "), ("--subject=" + "x" * 91,)):
+            refused = self.run_cli(*write, *extra, "note")
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("90", refused.stderr)
+        self.assertIn("is 91 characters", refused.stderr)
+        exact = self.run_cli(*write, "--subject=" + "x" * 90, "note")
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        self.assertIn("from archie: " + "x" * 90, self.hook(SESSION))
 
     def test_broadcast_requires_expiry_and_enforces_cap(self):
         no_exp = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "missing expiry")
@@ -352,11 +370,11 @@ class HookHarness(unittest.TestCase):
         past = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie",
                             "--expires", "2020-01-01T00:00:00Z", "already past")
         self.assertEqual(past.returncode, 2)
-        max_ok = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "--expires", "7d", "max ok")
+        max_ok = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "--expires", "7d", "--subject", "max ok", "max ok")
         self.assertEqual(max_ok.returncode, 0, max_ok.stderr)
         from datetime import datetime, timedelta, timezone
         iso_future = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        iso_ok = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "--expires", iso_future, "iso ok")
+        iso_ok = self.run_cli("inbox", "--broadcast", "GunshipOrigins", "write", "archie", "--expires", iso_future, "--subject", "iso ok", "iso ok")
         self.assertEqual(iso_ok.returncode, 0, iso_ok.stderr)
 
     def test_antigravity_install_deliver_and_pre_invocation_inject_steps(self):
@@ -386,7 +404,7 @@ class HookHarness(unittest.TestCase):
         sent = self.run_cli("message", "agy", agy_session, "codeword is FALCON")
         self.assertEqual(sent.returncode, 0, sent.stderr)
         self.assertEqual(len(self.notes()), 1)
-        bcast = self.run_cli("inbox", "--broadcast", str(self.project), "write", "archie", "--expires", "2h", "freeze on main")
+        bcast = self.run_cli("inbox", "--broadcast", str(self.project), "write", "archie", "--expires", "2h", "--subject", "freeze on main", "freeze on main")
         self.assertEqual(bcast.returncode, 0, bcast.stderr)
 
         self.use_cli_on_path()
@@ -603,7 +621,7 @@ for line in sys.stdin:
         # Direct message + broadcast delivered via Cursor postToolUse additional_context.
         sent = self.run_cli("message", "cursor", cursor_session, "codeword HAWK-CURSOR")
         self.assertEqual(sent.returncode, 0, sent.stderr)
-        bcast = self.run_cli("inbox", "--broadcast", str(self.project), "write", "archie", "--expires", "2h", "cursor notice")
+        bcast = self.run_cli("inbox", "--broadcast", str(self.project), "write", "archie", "--expires", "2h", "--subject", "cursor notice", "cursor notice")
         self.assertEqual(bcast.returncode, 0, bcast.stderr)
 
         self.use_cli_on_path()

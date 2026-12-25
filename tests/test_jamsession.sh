@@ -206,20 +206,20 @@ check "inbox read succeeds when only expired notes exist" test "$status" -eq 0
 check "inbox read silently skips expired notes" test ! -s "$stdout_file"
 check "inbox cleanup removes expired notes" test ! -e "$exp_direct"
 
-run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast "$INBOX_PROJECT" write archie --expires 12h 'freeze in effect'
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast "$INBOX_PROJECT" write archie --expires 12h --subject 'Release freeze' 'freeze in effect'
 check "broadcast write succeeds with --expires" test "$status" -eq 0
 BCAST_ID="$(cat "$stdout_file")"
 run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast "$INBOX_PROJECT" list
 check "broadcast list shows active broadcasts" contains "$stdout_file" "$BCAST_ID"
 run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox "$MANAGER" read
-check "inbox read delivers active project broadcasts" contains "$stdout_file" 'freeze in effect'
+check "inbox read delivers active project broadcasts" contains "$stdout_file" 'Release freeze'
 run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox "$MANAGER" read
 check "inbox read delivers a broadcast only once per session" test ! -s "$stdout_file"
 run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast "$INBOX_PROJECT" end "$BCAST_ID"
 check "broadcast end succeeds" test "$status" -eq 0
 run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast "$INBOX_PROJECT" list
 check "ended broadcast no longer lists" test ! -s "$stdout_file"
-run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast ../escape write archie --expires 1h 'bad'
+run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox --broadcast ../escape write archie --expires 1h --subject 'Bad path' 'bad'
 check "broadcast rejects unsafe project paths" test "$status" -eq 2
 rm -f "$INBOX_LINK_HOME/.agents/jamsession/inbox/archive"
 ln -s "$TEMP_ROOT/outside-inbox" "$INBOX_LINK_HOME/.agents/jamsession/inbox/broadcasts"
