@@ -401,6 +401,10 @@ run_agent() {
 
   reply_file="$resp_file"
   [ -s "$reply_file" ] || [ ! -s "$streamed_file" ] || reply_file="$streamed_file"
+  # agy exits 0 and reports SUCCESS when it denied a tool and the turn ended with no reply.
+  if [ "$status" -eq 0 ] && ! grep -q '[^[:space:]]' "$reply_file" 2>/dev/null && grep -q 'agy: no output produced' "$provider_error"; then
+    status=1
+  fi
   status="$(jamsession_refusal_status "$status" "$reply_file" "$err_file" "$provider_error")"
   if [ -n "$total_tokens" ]; then
     jamsession_session_size "$total_tokens"

@@ -138,6 +138,29 @@ class AdapterSessionTests(unittest.TestCase):
             self.assertEqual(out, "AGY_STREAM_OK\n")
             self.assertIn("session-size: 4321 tokens", "".join(stderr_lines))
 
+    def test_antigravity_run_without_output_fails(self):
+        """Dec 25: agy denied a read, produced nothing and exited 0, so the caller took an empty review for a finished one."""
+        with tempfile.TemporaryDirectory(prefix="jamsession-agy-denied-") as temp:
+            binary = Path(temp) / "fake-agy"
+            for response, code in (("", 1), ("REVIEW", 0)):
+                binary.write_text(
+                    f"#!{sys.executable}\n"
+                    "import json, sys\n"
+                    "if 'models' in sys.argv[1:]: sys.exit(print('gemini-4-neon-medium Gemini 4 Neon (Medium)'))\n"
+                    "print(json.dumps({'event': 'init', 'conversation_id': 'agy-denied-1', 'init': {}}), flush=True)\n"
+                    "print('agy: no output produced \\u2014 a tool required the \"read_file\" permission', file=sys.stderr)\n"
+                    f"print(json.dumps({{'event': 'result', 'result': {{'conversation_id': 'agy-denied-1', 'status': 'SUCCESS', 'response': {response!r}}}}}))\n")
+                binary.chmod(0o755)
+                (Path(temp) / "config").write_text("")
+                env = {**{key: value for key, value in os.environ.items() if key not in ("JAMSESSION_HOME", "JAMSESSION_ADAPTER_DIR")},
+                       "HOME": temp, "JAMSESSION_CONFIG": f"{temp}/config", "JAMSESSION_ACCOUNTS": f"{temp}/no-accounts.toml",
+                       "JAMSESSION_CWD": temp, "JAMSESSION_ANTIGRAVITY_BIN": str(binary), "JAMSESSION_USAGE_LINE": "0"}
+                done = subprocess.run([str(ROOT / "jamsession"), "run", "antigravity", "new", "gemini-4-neon", "medium", "read", "hello"],
+                                      env=env, text=True, capture_output=True, timeout=60)
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                self.assertIn("agy: no output produced", done.stderr)
+                self.assertEqual(done.stdout.strip(), response)
+
 
 if __name__ == "__main__":
     unittest.main()
