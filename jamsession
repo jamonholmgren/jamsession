@@ -1427,8 +1427,8 @@ records the account. Resume reuses it, and naming a different account for that
 session is refused. See `jamsession help accounts`.
 
 A provider refusal (spend, usage or rate limit, quota, or auth failure) exits 75
-with a `refusal: <limit|auth>: ...` line. A `safeguard:` line means Claude's
-safeguards stopped the session: it exits as an ordinary failure and never fails
+with a `refusal: <limit|auth>: ...` line. A `safeguard:` line means the
+provider's (Claude or Codex) safeguards stopped the session: it exits as an ordinary failure and never fails
 over; the caller decides. After a refusal, `--failover` retries the same
 model through its other harnesses in models.toml (JAMSESSION_MODELS overrides
 it), then the rest of its tier: the groups.toml group holding it at that effort.

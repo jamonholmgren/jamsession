@@ -176,6 +176,31 @@ class AdapterRefusalTests(unittest.TestCase):
         self.assertNotIn(streamed.returncode, (0, REFUSAL), streamed.stderr)
         self.assertEqual(streamed.stderr.count("safeguard: "), 1, streamed.stderr)
 
+        limited = self.run_adapter("claude", 1, FAKE_STDOUT=stop, FAKE_STDERR="warning: rate limit hit, retrying\n")
+        self.assertEqual(limited.returncode, 1, limited.stderr)
+
+    def test_a_codex_safeguard_stop_is_named_and_never_becomes_a_refusal(self):
+        started = json.dumps({"type": "thread.started", "thread_id": "t1"}) + "\n"
+        for message in ("This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing.",
+                        "This content was flagged for possible biological risk.",
+                        "Invalid prompt: your prompt was flagged as potentially violating our usage policy."):
+            stop = started + codex_error(message) + json.dumps({"type": "turn.failed", "error": {"message": message}}) + "\n"
+            for status in (1, 0):  # a failed turn is a failure even if the provider exits 0
+                for stream in ({}, {"JAMSESSION_STREAM": "1"}):
+                    with self.subTest(message=message, status=status, stream=stream):
+                        reply = self.run_adapter("codex", status, FAKE_STDOUT=stop,
+                                                 FAKE_STDERR="warning: rate limit hit, retrying\n", **stream)
+                        self.assertEqual(reply.returncode, 1, reply.stderr)  # 75 would send the prompt to another model
+                        self.assertEqual(reply.stderr.count("safeguard: "), 1, reply.stderr)
+                        self.assertNotIn("refusal:", reply.stderr)
+                        self.assertIn(message, reply.stderr)
+        quoted = started + json.dumps({"type": "item.completed", "item": {
+            "type": "command_execution", "aggregated_output": "This content was flagged for possible cybersecurity risk."}}) + "\n"
+        other = quoted + json.dumps({"type": "turn.failed", "error": {"message": "stream disconnected"}}) + "\n"
+        reply = self.run_adapter("codex", 1, FAKE_STDOUT=other)  # a tool's output that quotes a stop is not one
+        self.assertEqual(reply.returncode, 1, reply.stderr)
+        self.assertNotIn("safeguard: ", reply.stderr)
+
     def test_an_adapter_resolves_family_at_latest_before_launching(self):
         env = dict(self.env, FAKE_MODELS="* grok-4.7 (default)\n- grok-4.7-build-fast\n- grok-4.6",
                    FAKE_ECHO_ARGS="1", JAMSESSION_LATEST_CACHE=str(Path(self.temp.name) / "latest.json"))

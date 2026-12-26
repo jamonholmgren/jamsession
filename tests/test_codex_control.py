@@ -126,7 +126,7 @@ class Peer(socketserver.BaseRequestHandler):
                             },
                         }})
                     self.send({"method": "turn/completed", "params": {
-                        "threadId": "fixture", "turn": {"id": "t1", "status": "completed"},
+                        "threadId": "fixture", "turn": self.server.final_turn,
                     }})
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -152,6 +152,7 @@ class Fixture(socketserver.ThreadingUnixStreamServer):
         self.scenario = scenario
         self.resume_overrides = {}
         self.stream_events = None
+        self.final_turn = {"id": "t1", "status": "completed"}
         self.stream_gate = threading.Event()
         self.list_pages = [{"data": [], "nextCursor": None}]
         self.list_error_page = None
@@ -762,6 +763,18 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("cannot enforce read access", result.stderr)
             self.assertNotIn("thread/queue/add", self.methods())
+            self.assertFalse((self.path / "cli-calls").exists())
+
+    def test_a_safeguard_stop_is_named_and_other_failed_turns_are_not(self):
+        self.peer.stream_events = []
+        for message, named in (("This content was flagged for possible cybersecurity risk.", 1), ("stream disconnected", 0)):
+            self.peer.calls.clear()
+            self.peer.final_turn = {"id": "t1", "status": "failed", "error": {"message": message}}
+            result = self.cli("run", "codex", "fixture", "model", "high", "read", "continue")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(result.stderr.count("safeguard: "), named, result.stderr)
+            self.assertIn(message, result.stderr)
+            self.assertEqual(self.methods().count("turn/start"), 1)
             self.assertFalse((self.path / "cli-calls").exists())
 
     def test_run_denial_or_lost_ack_never_becomes_a_queue(self):

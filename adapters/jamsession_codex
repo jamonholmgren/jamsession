@@ -106,6 +106,9 @@ for m in json.load(sys.stdin).get("models", []):
 ' || jamsession_die "could not parse 'codex debug models' output"
 }
 
+# What OpenAI says when its safeguards end a turn. Matched only against Codex's own failure events.
+export JAMSESSION_CODEX_SAFEGUARD='flagged for possible [a-z]+ risk|flagged as potentially violating|violat[a-z]+ (our|the) usage polic'
+
 stream_codex_output() {
   local events_path="$1" streamed_path="$2"
   "${JAMSESSION_PYTHON_BIN:-python3}" -u -c '
@@ -248,6 +251,10 @@ run_agent() {
       queue_busy_run
       return $?
     fi
+    if [ "$control_status" -eq 5 ]; then
+      jamsession_safeguard_notice
+      control_status=2
+    fi
     if [ "$control_status" -ne 3 ]; then
       jamsession_session "$JAMSESSION_SESSION"
       session_size "$JAMSESSION_SESSION"
@@ -346,7 +353,16 @@ run_agent() {
     cat "$temp_events" >&2
   fi
   grep -E '"type"[[:space:]]*:[[:space:]]*"(error|turn\.failed)"' "$temp_events" >"$JAMSESSION_TEMP_DIR/failures" || true
-  status="$(jamsession_refusal_status "$status" "$reply_file" "$temp_error" "$JAMSESSION_TEMP_DIR/failures")"
+  # A failed turn without a reply is never a success, whatever the provider's exit status says.
+  if [ "$status" -eq 0 ] && ! grep -q '[^[:space:]]' "$reply_file" && grep -q 'turn\.failed' "$JAMSESSION_TEMP_DIR/failures"; then
+    cat "$JAMSESSION_TEMP_DIR/failures" >&2
+    status=1
+  fi
+  if [ "$status" -ne 0 ] && grep -Eq "$JAMSESSION_CODEX_SAFEGUARD" "$JAMSESSION_TEMP_DIR/failures"; then
+    jamsession_safeguard_notice
+  else
+    status="$(jamsession_refusal_status "$status" "$reply_file" "$temp_error" "$JAMSESSION_TEMP_DIR/failures")"
+  fi
   [ -z "$session_id" ] || session_size "$session_id"
   exit "$status"
 }

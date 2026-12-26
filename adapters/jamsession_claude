@@ -225,17 +225,16 @@ main()
 ' "$ADAPTER_DIR" "$raw_path" "$text_path" "$err_path"
 }
 
-# A safeguard stop is not a limit or auth refusal: it keeps its own exit status, so failover never moves it to another
-# model. Whoever wrote the prompt decides what happens next. Only the first line of a failed run's reply counts.
-# Usage: safeguard_notice <reply-file> [error-file]
-safeguard_notice() {
-  local file category
+# Reports a safeguard stop, or returns 1 when there was none. Only the first line of a failed run's reply counts.
+# Usage: safeguard_stopped <reply-file> [error-file]
+safeguard_stopped() {
+  local file
   for file in "$@"; do
     grep -m 1 '[^[:space:]]' "$file" 2>/dev/null | grep -Eq '^API Error: .*safeguards flagged this message' || continue
-    category="$(sed -nE 's/^Details: `\[([a-z_]+)\]`.*/ (\1)/p' "$file" | head -n 1)"
-    printf '%s\n' "safeguard: the provider's safeguards stopped this session$category, so there is no answer. This is not a Jam Session fault, and failover never moves it to another model. Read the prompt and decide how to go on; do not reword it to get past the safeguard." >&2
-    return
+    jamsession_safeguard_notice "$(sed -nE 's/^Details: `\[([a-z_]+)\]`.*/\1/p' "$file" | head -n 1)"
+    return 0
   done
+  return 1
 }
 
 run_agent() {
@@ -332,8 +331,9 @@ run_agent() {
       cat "$result_err" >&2
     fi
   fi
-  [ "$status" -eq 0 ] || safeguard_notice "$provider_output" ${result_err:+"$result_err"}
-  status="$(jamsession_refusal_status "$status" "$provider_output" "$provider_error" ${result_err:+"$result_err"})"
+  if [ "$status" -eq 0 ] || ! safeguard_stopped "$provider_output" ${result_err:+"$result_err"}; then
+    status="$(jamsession_refusal_status "$status" "$provider_output" "$provider_error" ${result_err:+"$result_err"})"
+  fi
   if [ "$status" -ne 0 ] && [ "$JAMSESSION_MODEL" != default ] && \
     grep -Eqi 'unrecognized_model|issue with the selected model|issue with selected model|model.*(may not exist|not found|unknown|invalid)' \
       "$provider_output" "$provider_error" ${result_err:+"$result_err"}; then

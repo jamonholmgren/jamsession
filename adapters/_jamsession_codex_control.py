@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import socket
 import stat
 import struct
@@ -24,6 +25,10 @@ class ControlUnavailable(ControlError):
 
 class SessionBusy(ControlError):
     """A pre-input busy refusal, safe to fall back to the native queue."""
+
+
+class SafeguardStop(ControlError):
+    """OpenAI's safeguards ended the turn. The adapter names it; nothing retries it."""
 
 
 class RpcError(ControlError):
@@ -452,7 +457,11 @@ def resume_run(binary, session, prompt, model, effort, access):
                 elif final_text:
                     print(final_text)
                 if completed["status"] != "completed":
-                    raise ControlError("Codex turn " + completed["status"] + ": " + str(completed.get("error")))
+                    error = completed.get("error")
+                    message = str(error.get("message") if isinstance(error, dict) else error)
+                    safeguard = os.environ.get("JAMSESSION_CODEX_SAFEGUARD")
+                    kind = SafeguardStop if safeguard and re.search(safeguard, message) else ControlError
+                    raise kind("Codex turn " + completed["status"] + ": " + str(error))
                 return 0
     finally:
         client.close()
@@ -552,6 +561,9 @@ def main():
     except SessionBusy as error:
         print("delivery: " + str(error), file=sys.stderr)
         return 4
+    except SafeguardStop as error:
+        print("jamsession_codex: " + str(error), file=sys.stderr)
+        return 5
     except RpcError as error:
         if error.code == -32600 and "already has an active writer" in str(error):
             print("delivery: another process owns this session; no prompt was sent", file=sys.stderr)
