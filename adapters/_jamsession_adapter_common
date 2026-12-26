@@ -310,9 +310,12 @@ JAMSESSION_REFUSAL_AUTH='not (logged|signed) in|not authenticated|unauthenticate
 
 # A safeguard stop is not a limit or auth refusal: it keeps its own exit status, so failover never moves it to another
 # model. Whoever wrote the prompt decides what happens next. Each adapter recognizes its provider's own stop message.
+# It goes to stdout too, because many callers save the two streams apart and read only the answer file.
 # Usage: jamsession_safeguard_notice [category]
 jamsession_safeguard_notice() {
-  printf '%s\n' "safeguard: the provider's safeguards stopped this session${1:+ ($1)}, so there is no complete answer. This is not a Jam Session fault, and failover never moves it to another model. Do not send the prompt again or reword it to get past the safeguard. Read it and decide how to go on." >&2
+  local notice="safeguard: the provider's safeguards stopped this session${1:+ ($1)}, so there is no complete answer. This is not a Jam Session fault, and failover never moves it to another model. Do not send the prompt again or reword it to get past the safeguard. Read it and decide how to go on."
+  printf '%s\n' "$notice"
+  printf '%s\n' "$notice" >&2
 }
 
 # Prints the status the adapter should exit with. A failed run is classified

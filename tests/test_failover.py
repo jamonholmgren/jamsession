@@ -167,6 +167,8 @@ class AdapterRefusalTests(unittest.TestCase):
         reply = self.run_adapter("claude", 1, FAKE_STDOUT=stop)
         self.assertEqual(reply.returncode, 1, reply.stderr)  # 75 would send the prompt to another model
         self.assertRegex(reply.stderr, r"(?m)^safeguard: .*\(general_harms\)")
+        self.assertRegex(reply.stdout, r"\Asafeguard: .*\(general_harms\).*\n\Z")  # a caller may save and read only stdout
+        self.assertIn("Request ID: req_1", reply.stderr)
         self.assertNotIn("refusal:", reply.stderr)
         for status, answer in ((0, stop), (1, "The log says:\n" + stop)):  # an answer, or a failure that quotes one
             with self.subTest(status=status):
@@ -175,6 +177,7 @@ class AdapterRefusalTests(unittest.TestCase):
         streamed = self.run_adapter("claude", 1, FAKE_STDOUT=event, JAMSESSION_STREAM="1")
         self.assertNotIn(streamed.returncode, (0, REFUSAL), streamed.stderr)
         self.assertEqual(streamed.stderr.count("safeguard: "), 1, streamed.stderr)
+        self.assertEqual(streamed.stdout, reply.stdout)
 
         limited = self.run_adapter("claude", 1, FAKE_STDOUT=stop, FAKE_STDERR="warning: rate limit hit, retrying\n")
         self.assertEqual(limited.returncode, 1, limited.stderr)
@@ -192,6 +195,7 @@ class AdapterRefusalTests(unittest.TestCase):
                                                  FAKE_STDERR="warning: rate limit hit, retrying\n", **stream)
                         self.assertEqual(reply.returncode, 1, reply.stderr)  # 75 would send the prompt to another model
                         self.assertEqual(reply.stderr.count("safeguard: "), 1, reply.stderr)
+                        self.assertEqual(reply.stdout.count("safeguard: "), 1, reply.stdout)
                         self.assertNotIn("refusal:", reply.stderr)
                         self.assertIn(message, reply.stderr)
         quoted = started + json.dumps({"type": "item.completed", "item": {

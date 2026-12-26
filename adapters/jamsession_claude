@@ -225,12 +225,17 @@ main()
 ' "$ADAPTER_DIR" "$raw_path" "$text_path" "$err_path"
 }
 
-# Reports a safeguard stop, or returns 1 when there was none. Only the first line of a failed run's reply counts.
+# Usage: is_safeguard_stop <file>. Only the first line of a failed run's reply counts.
+is_safeguard_stop() {
+  grep -m 1 '[^[:space:]]' "$1" 2>/dev/null | grep -Eq '^API Error: .*safeguards flagged this message'
+}
+
+# Reports a safeguard stop, or returns 1 when there was none.
 # Usage: safeguard_stopped <reply-file> [error-file]
 safeguard_stopped() {
   local file
   for file in "$@"; do
-    grep -m 1 '[^[:space:]]' "$file" 2>/dev/null | grep -Eq '^API Error: .*safeguards flagged this message' || continue
+    is_safeguard_stop "$file" || continue
     jamsession_safeguard_notice "$(sed -nE 's/^Details: `\[([a-z_]+)\]`.*/\1/p' "$file" | head -n 1)"
     return 0
   done
@@ -314,7 +319,12 @@ run_agent() {
         "$provider_output" "$text_out" || true
       [ -f "$text_out" ] && provider_output="$text_out"
     fi
-    cat "$provider_output"
+    # Claude's stop message suggests rewording or another model. It is not an answer, so only the notice goes to stdout.
+    if [ "$status" -ne 0 ] && is_safeguard_stop "$provider_output"; then
+      cat "$provider_output" >&2
+    else
+      cat "$provider_output"
+    fi
     cat "$provider_error" >&2
   fi
   # Claude can answer a failed launch with one synthetic line. Never let that
