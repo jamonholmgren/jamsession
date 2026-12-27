@@ -152,9 +152,13 @@ class AdapterRefusalTests(unittest.TestCase):
                 self.assertNotIn("refusal:", reply.stderr)
 
     def test_auth_failure_is_a_refusal(self):
-        reply = self.run_adapter("claude", 1, FAKE_STDOUT="Not logged in · Please run /login\n")
-        self.assertEqual(reply.returncode, REFUSAL)
-        self.assertIn("refusal: auth: ", reply.stderr)
+        for notice in ("Not logged in · Please run /login\n", "Failed to authenticate: OAuth session expired and could not be refreshed\n"):
+            with self.subTest(notice=notice):
+                reply = self.run_adapter("claude", 1, FAKE_STDOUT=notice)
+                self.assertEqual(reply.returncode, REFUSAL)
+                self.assertIn("refusal: auth: ", reply.stderr)
+        answer = self.run_adapter("claude", 0, FAKE_STDOUT="Fixed: users who failed to authenticate now see why.\n")
+        self.assertEqual(answer.returncode, 0, answer.stderr)
 
     def test_a_limit_notice_answered_as_success_is_still_a_refusal(self):
         reply = self.run_adapter("claude", 0, FAKE_STDOUT="You've hit your spend limit · resets 3pm\n")
