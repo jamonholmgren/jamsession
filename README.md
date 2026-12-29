@@ -263,6 +263,10 @@ Antigravity); roles and labels are refused. Read prints then archives notes, and
 recognized notes older than three days. Use direct messages for blockers and
 final handoffs.
 
+For a Codex or Muse session, `--nudge codex:personal` before the note also sends a
+one-line pointer if the note is still unread after 20 seconds, so a long message
+never sits in that app's queue.
+
 ### Skills
 
 ```sh

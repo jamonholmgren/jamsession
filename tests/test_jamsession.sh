@@ -113,6 +113,24 @@ check "inbox IDs with a shared prefix remain distinct" test -f "$other_note"
 run_command with_inbox_home env JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox "$MANAGER" read
 check "a drained inbox does not repeat archived notes" test ! -s "$stdout_file"
 
+# A nudge points at the note; the note's text never goes to the app's queue.
+NUDGED=11111111-aaaa-4aaa-8aaa-000000000006
+NUDGE_ADAPTERS="$TEMP_ROOT/nudge-adapters"
+mkdir -p "$NUDGE_ADAPTERS" "$INBOX_HOME/.codex/sessions/2026/01/01"
+printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$NUDGED" "$INBOX_PROJECT" >"$INBOX_HOME/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-$NUDGED.jsonl"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" >>"%s"\n' "$TEMP_ROOT/nudges" >"$NUDGE_ADAPTERS/jamsession_codex"
+chmod +x "$NUDGE_ADAPTERS/jamsession_codex"
+run_command with_inbox_home env JAMSESSION_NUDGE_WAIT=0 JAMSESSION_ADAPTER_DIR="$NUDGE_ADAPTERS" "$ROOT/jamsession" inbox "$NUDGED" write source --nudge codex 'A long private explanation.'
+nudged_note="$(cat "$stdout_file")"; nudged_id="${nudged_note##*-"$NUDGED"-}"
+check "an unread note is nudged once" contains "$TEMP_ROOT/nudges" "inbox for message ${nudged_id%.txt}"
+check "a nudge never carries the note" test "$(grep -c 'long private' "$TEMP_ROOT/nudges")" -eq 0
+check "a nudge leaves the note to be read" contains "$nudged_note" 'A long private explanation.'
+: >"$TEMP_ROOT/nudges"
+( for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 0.5; for file in "$INBOX_DIR/agent-note-$NUDGED-"*; do rm -f -- "$file"; done; done ) &
+run_command with_inbox_home env JAMSESSION_NUDGE_WAIT=10 JAMSESSION_ADAPTER_DIR="$NUDGE_ADAPTERS" "$ROOT/jamsession" inbox "$NUDGED" write source --nudge codex 'Read at once.'
+wait
+check "a note read while waiting gets no nudge" test ! -s "$TEMP_ROOT/nudges"
+
 for index in 1 2 3 4 5; do
   env HOME="$INBOX_HOME" JAMSESSION_CWD="$INBOX_PROJECT" "$ROOT/jamsession" inbox "$PARALLEL" write "worker-$index" "parallel note $index" >/dev/null &
 done

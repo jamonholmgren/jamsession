@@ -65,7 +65,7 @@ Usage:
   jamsession steer [--worksheet <path>] <provider[:account]> <session> <text>
   jamsession recall <provider> <session> [query] [options]
   jamsession recall --worksheet <path> [query] [options]
-  jamsession inbox <recipient-id> <read|write <sender-id> [--expires <spec>] <note>>
+  jamsession inbox <recipient-id> <read|write <sender-id> [--expires <spec>] [--nudge <provider[:account]>] <note>>
   jamsession inbox --broadcast <project> <write <sender-id> --expires <spec> --subject <90 chars max> <note>|list|end <id>>
   jamsession hooks <install|check> [project]
   jamsession watch <file> <text> [<provider> <session>] [--timeout <seconds>]
@@ -1109,6 +1109,26 @@ inbox_cleanup() (
     done
 )
 
+# A busy session reads a note at its next tool call, so only a note still unread after a short wait is worth a message.
+inbox_nudge() {
+  local target="$1" recipient="$2" file="$3" waited=0 id
+  case "${target%%:*}" in
+    codex|muse) ;;
+    *) printf 'inbox: no nudge sent; %s reads notes at its next tool call\n' "${target%%:*}" >&2; return 0 ;;
+  esac
+  while [ "$waited" -lt "${JAMSESSION_NUDGE_WAIT:-20}" ] && [ -e "$file" ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  [ -e "$file" ] || { printf 'inbox: already read; no nudge needed\n' >&2; return 0; }
+  id="${file##*/agent-note-"$recipient"-}"
+  "$JAMSESSION_CLI" message "$target" "$recipient" "Please read your inbox for message ${id%.txt} if you haven't yet: jamsession inbox $recipient read" || {
+    waited=$?
+    printf 'inbox: the note is saved, but the nudge failed; do not write the note again\n' >&2
+    return "$waited"
+  }
+}
+
 inbox_command() {
   [ $# -ge 2 ] || die "inbox needs <recipient-id> read, <recipient-id> write <sender-id> [--expires <spec>] <note>, or --broadcast <project> <write|list|end> ..."
   local user_home root file archived found=""
@@ -1126,7 +1146,7 @@ inbox_command() {
     "${JAMSESSION_PYTHON_BIN:-python3}" "$(hooks_helper)" broadcast "$@"
     return $?
   fi
-  local expires_spec="" expires_iso="" no_broadcasts=0 end_opts=0
+  local expires_spec="" expires_iso="" no_broadcasts=0 end_opts=0 nudge=""
   local -a positional=()
   while [ $# -gt 0 ]; do
     if [ "$end_opts" -eq 0 ]; then
@@ -1149,6 +1169,12 @@ inbox_command() {
           shift
           continue
           ;;
+        --nudge)
+          [ $# -ge 2 ] || die "inbox --nudge needs the recipient's <provider[:account]>"
+          nudge="$2"
+          shift 2
+          continue
+          ;;
         --no-broadcasts)
           no_broadcasts=1
           shift
@@ -1167,6 +1193,7 @@ inbox_command() {
     read)
       [ "${#positional[@]}" -eq 2 ] || die "inbox read takes only the recipient ID"
       [ -z "$expires_spec" ] || die "inbox read does not accept --expires"
+      [ -z "$nudge" ] || die "inbox read does not accept --nudge"
       ;;
     write)
       [ "$no_broadcasts" -eq 0 ] || die "inbox write does not accept --no-broadcasts"
@@ -1191,7 +1218,7 @@ inbox_command() {
     esac
     found="$("${JAMSESSION_PYTHON_BIN:-python3}" "$(hooks_helper)" known "$recipient")" ||
       die "inbox recipient '$recipient' is not a session ID recorded on this machine; nothing was queued. Address notes to the recipient's exact session ID (ask that session for it), not a role or label."
-    (
+    file="$(
       umask 077
       mkdir -p -- "$root" || exit 1
       temporary="$(mktemp "$root/.agent-note-XXXXXXXX")" || exit 1
@@ -1207,9 +1234,11 @@ inbox_command() {
       mv -n -- "$temporary" "$file" || exit 1
       [ ! -e "$temporary" ] || { printf 'inbox note collision\n' >&2; exit 1; }
       printf '%s\n' "$file"
-    ) || return $?
+    )" || return $?
+    printf '%s\n' "$file"
     printf 'inbox: note for %s\n' "${found##*$'\t'}" >&2
-    return 0
+    [ -z "$nudge" ] || inbox_nudge "$nudge" "$recipient" "$file"
+    return $?
   fi
   [ -d "$root" ] || return 0
   inbox_cleanup "$root" || return 1
@@ -1468,13 +1497,16 @@ EOF
       ;;
     inbox)
       cat <<'EOF'
-Usage: jamsession inbox <recipient-id> write <sender-id> [--expires <spec>] <note>
+Usage: jamsession inbox <recipient-id> write <sender-id> [--expires <spec>] [--nudge <provider[:account]>] <note>
        jamsession inbox <recipient-id> read
        jamsession inbox --broadcast <project> write <sender-id> --expires <spec> --subject <subject> <note>
        jamsession inbox --broadcast [<project>] list
        jamsession inbox --broadcast <project> end <id>
 
-Low-priority asynchronous notes only; no provider is invoked or session woken.
+Low-priority asynchronous notes only; no provider is invoked or session woken
+unless you add `--nudge codex:personal` (or the recipient's own provider). That
+waits 20 seconds for the note to be read, then sends one line naming it. Use it
+instead of `message` for anything longer than a line.
 A project that runs `jamsession hooks install` delivers notes and active project
 broadcasts to running Claude, Grok, Devin, Antigravity, Codex, Cursor, Muse and
 Copilot sessions mid-run.

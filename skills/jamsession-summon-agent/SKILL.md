@@ -95,7 +95,9 @@ recipient must be its exact session ID; labels are refused. Get the ID from that
 session, not a transcript grep: a Claude Desktop fork copies its parent's titles.
 One coordinator runs `jamsession inbox <my-id> read` at scheduled checkpoints;
 notes print before archiving and expire after three days. Add `--expires
-6h|30m|2d|<ISO>` to override expiry, or use `jamsession inbox --broadcast
+6h|30m|2d|<ISO>` to override expiry. To tell a Codex or Muse session you did not
+start more than one line, add `--nudge <provider[:account]>` instead of using
+`message`: it sends a one-line pointer only if the note stays unread. Or use `jamsession inbox --broadcast
 <project> write <sender> --expires 12h --subject "<90 characters max>" "<note>"`
 (plus `list` and `end <id>`) to reach every active or later session in that repo
 once without waking sleeping ones. Sessions see only the subject at first, so say
