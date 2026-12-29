@@ -1396,6 +1396,31 @@ run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
 check "Devin read resume warns too" contains "$stderr_file" "Devin cannot guarantee no edits"
 check "Devin read resume preserves the request" contains "$LOG" "review the patch"
 
+rm -f "$LOG" "$DEVIN_STATE"
+run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
+  FAKE_DEVIN_ERR="warning: rejected a tool call that requires confirmation. Running in non-interactive mode. Use --permission-mode dangerous to auto-approve all tools." \
+  JAMSESSION_DEVIN_AUTOMATION=0 JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
+  "$ROOT/adapters/jamsession_devin" run new grok-4.6 high read 'run status probe'
+check "Devin read fails when a tool call requires confirmation" test "$status" -eq 1
+check "Devin read confirmation rejection preserves stdout reply" equals "$stdout_file" DEVIN_RESULT
+check "Devin read confirmation rejection still reports the new session" contains "$stderr_file" "session: new-devin-session"
+check "Devin read confirmation rejection explains the degraded reply" contains "$stderr_file" "Devin read mode rejected a tool call that required confirmation"
+
+run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
+  FAKE_DEVIN_ERR="warning: rejected a tool call that requires confirmation. Running in non-interactive mode." \
+  JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
+  "$ROOT/adapters/jamsession_devin" run known-devin-session grok-4.6 high read 'run status probe'
+check "Devin resumed read fails on confirmation rejection" test "$status" -eq 1
+check "Devin resumed read preserves stdout on confirmation rejection" equals "$stdout_file" DEVIN_RESULT
+check "Devin resumed read preserves session on confirmation rejection" contains "$stderr_file" "session: known-devin-session"
+
+run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
+  FAKE_DEVIN_ERR="warning: rejected a tool call that requires confirmation. Running in non-interactive mode." \
+  JAMSESSION_STREAM=1 JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
+  "$ROOT/adapters/jamsession_devin" run known-devin-session grok-4.6 high read 'streamed status probe'
+check "Devin streamed read fails on confirmation rejection" test "$status" -eq 1
+check "Devin streamed read explains confirmation rejection" contains "$stderr_file" "Devin read mode rejected a tool call that required confirmation"
+
 run_command env FAKE_LOG="$LOG" FAKE_DEVIN_STATE="$DEVIN_STATE" \
   JAMSESSION_DEVIN_BIN="$FAKE_BIN/devin" \
   "$ROOT/adapters/jamsession_devin" run new grok-4.6 xhigh edit prompt

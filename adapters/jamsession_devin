@@ -28,7 +28,10 @@ and their titles carry an [auto] prefix; JAMSESSION_DEVIN_AUTOMATION=0 restores
 the plain launch, and any helper failure falls back to it. Non-ACP new Devin
 runs emit `session:` after the run exits. Edit mode uses
 dangerous permission mode so tool approvals cannot stall the run. Read uses
-normal permission mode and a no-edits instruction, not a write guarantee.
+normal permission mode and a no-edits instruction, not a write guarantee;
+non-interactive confirmation rejections fail the run (exit 1) so degraded
+replies never pass silently. Use edit access or another adapter when shell
+commands or network probes are needed.
 Use an exact ID from `jamsession models devin`
 when specifying effort.
 Usage reads the startup subscription percentage and reset countdown through a
@@ -180,9 +183,10 @@ run_agent() {
   jamsession_validate_run "$@"
   jamsession_require_binary
 
-  local model status before after new_ids session_id lock_pid precreated mark since
+  local model status before after new_ids session_id lock_pid precreated mark since read_rejected
   local -a args
   precreated=""
+  read_rejected=0
   mark="$DEVIN_EXHAUSTED_DIR/devin-exhausted-$(printf '%s' "$JAMSESSION_MODEL" | tr -c 'A-Za-z0-9._-' '_')"
   since="$(head -n 1 "$mark" 2>/dev/null)"
   if [[ "$since" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - since )) -lt "$DEVIN_EXHAUSTED_HOLD" ]; then
@@ -236,6 +240,12 @@ run_agent() {
     rm -f "$mark"
   fi
   status="$(jamsession_refusal_status "$status" "$JAMSESSION_TEMP_DIR/out" "$JAMSESSION_TEMP_DIR/err")"
+  if [ "$JAMSESSION_ACCESS" = read ] && [ "$status" -eq 0 ] && \
+    grep -Fq -- 'rejected a tool call that requires confirmation' "$JAMSESSION_TEMP_DIR/err"; then
+    printf 'jamsession: Devin read mode rejected a tool call that required confirmation; reply may be incomplete. Use edit access or another adapter when commands are needed.\n' >&2
+    read_rejected=1
+    status=1
+  fi
   if [ -n "$precreated" ]; then
     jamsession_session "$session_id"
     devin_acp_rename "$session_id"
@@ -243,7 +253,7 @@ run_agent() {
     exit "$status"
   fi
   [ "$JAMSESSION_SESSION" = new ] || { session_size "$session_id"; exit "$status"; }
-  [ "$status" -eq 0 ] || exit "$status"
+  [ "$status" -eq 0 ] || [ "$read_rejected" -eq 1 ] || exit "$status"
 
   after="$(cd "$JAMSESSION_CWD" && session_ids)" || jamsession_die "could not list Devin sessions after launch"
   new_ids="$(printf '%s\n' "$after" | grep -Fxv -f <(printf '%s\n' "$before") || true)"
@@ -251,6 +261,7 @@ run_agent() {
     jamsession_die "could not identify exactly one new Devin session; run 'jamsession list devin'"
   jamsession_session "$new_ids"
   session_size "$new_ids"
+  exit "$status"
 }
 
 case "${1:-help}" in
