@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import socket
@@ -37,6 +38,23 @@ class RpcError(ControlError):
         self.code = error.get("code")
 
 
+DEFAULT_CONTROL_TIMEOUT = 60
+DEFAULT_RESUME_TIMEOUT = 120
+
+
+def configured_timeout():
+    raw = os.environ.get("JAMSESSION_CODEX_CONTROL_TIMEOUT", "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError as error:
+        raise ControlError("JAMSESSION_CODEX_CONTROL_TIMEOUT must be a positive number") from error
+    if not math.isfinite(value) or value <= 0:
+        raise ControlError("JAMSESSION_CODEX_CONTROL_TIMEOUT must be a positive number")
+    return value
+
+
 def published_socket():
     root = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
     return os.path.abspath(os.path.join(root, "app-server-control", "app-server-control.sock"))
@@ -47,7 +65,7 @@ def daemon_version(binary):
     nonzero from `daemon version` then instead of reporting a stopped status."""
     try:
         result = subprocess.run([binary, "app-server", "daemon", "version"],
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as error:
         raise ControlUnavailable("cannot discover Codex's running app server") from error
     if result.returncode != 0:
@@ -73,7 +91,7 @@ def control_socket(binary, discover=False):
     if daemon.get("status") != "running" or not daemon.get("socketPath"):
         try:
             subprocess.run([binary, "app-server", "daemon", "start"],
-                           capture_output=True, text=True, timeout=30, check=True)
+                           capture_output=True, text=True, timeout=60, check=True)
         except (OSError, subprocess.SubprocessError) as error:
             raise ControlUnavailable("Codex's native local control server could not start") from error
         daemon = daemon_version(binary)
@@ -95,26 +113,40 @@ def connect_control(binary):
 
 
 class Control:
-    def __init__(self, path, timeout=15):
+    def __init__(self, path, timeout=None):
         if not os.path.isabs(path):
             raise ControlError("Codex control socket must be an absolute path")
         info = os.stat(path)
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
             raise ControlError("Codex control endpoint must be a socket owned by this user")
+        configured = configured_timeout()
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.timeout = timeout
+        self.timeout = timeout if timeout is not None else (
+            configured if configured is not None else DEFAULT_CONTROL_TIMEOUT
+        )
+        self.resume_timeout = timeout if timeout is not None else (
+            configured if configured is not None else DEFAULT_RESUME_TIMEOUT
+        )
         self.request_id = 0
         self.events = []
-        self.deadline = time.monotonic() + timeout
+        self.stage = "handshake"
+        self.stage_timeout = self.timeout
+        self.deadline = time.monotonic() + self.timeout
         try:
-            self.socket.settimeout(timeout)
-            self.socket.connect(path)
+            self.socket.settimeout(self.timeout)
+            try:
+                self.socket.connect(path)
+            except (TimeoutError, socket.timeout) as error:
+                raise self._timeout_error() from error
             key = base64.b64encode(os.urandom(16)).decode()
-            self.socket.sendall((
-                "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
-                "Connection: Upgrade\r\nSec-WebSocket-Key: " + key +
-                "\r\nSec-WebSocket-Version: 13\r\n\r\n"
-            ).encode())
+            try:
+                self.socket.sendall((
+                    "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+                    "Connection: Upgrade\r\nSec-WebSocket-Key: " + key +
+                    "\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                ).encode())
+            except (TimeoutError, socket.timeout) as error:
+                raise self._timeout_error() from error
             headers = b""
             while not headers.endswith(b"\r\n\r\n"):
                 if len(headers) >= 16384:
@@ -142,14 +174,29 @@ class Control:
     def close(self):
         self.socket.close()
 
+    def _timeout_error(self):
+        seconds = f"{self.stage_timeout:g}s"
+        if self.stage in ("turn/start", "thread/queue/add"):
+            return ControlError(
+                f"Codex control {self.stage} timed out after {seconds}; delivery is uncertain; do not resend blindly"
+            )
+        if self.stage == "turn/wait":
+            return ControlError(
+                f"Codex control timed out waiting for turn completion after {seconds}; delivery already started; do not resend blindly"
+            )
+        return ControlError(f"Codex control {self.stage} timed out after {seconds}; no prompt was sent")
+
     def read(self, count):
         data = bytearray()
         while len(data) < count:
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("Codex control request timed out; do not resend blindly")
+                raise self._timeout_error()
             self.socket.settimeout(remaining)
-            chunk = self.socket.recv(count - len(data))
+            try:
+                chunk = self.socket.recv(count - len(data))
+            except (TimeoutError, socket.timeout) as error:
+                raise self._timeout_error() from error
             if not chunk:
                 raise ControlError("Codex control connection closed; delivery may be uncertain")
             data.extend(chunk)
@@ -169,7 +216,14 @@ class Control:
         ))
 
     def send(self, message):
-        self.frame(1, json.dumps(message, ensure_ascii=False).encode())
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise self._timeout_error()
+        self.socket.settimeout(remaining)
+        try:
+            self.frame(1, json.dumps(message, ensure_ascii=False).encode())
+        except (TimeoutError, socket.timeout) as error:
+            raise self._timeout_error() from error
 
     def receive(self):
         message = bytearray()
@@ -197,10 +251,13 @@ class Control:
             if first & 0x80:
                 return json.loads(message)
 
-    def call(self, method, params):
+    def call(self, method, params, timeout=None):
         self.request_id += 1
         request_id = self.request_id
-        self.deadline = time.monotonic() + self.timeout
+        call_timeout = self.timeout if timeout is None else timeout
+        self.stage = method
+        self.stage_timeout = call_timeout
+        self.deadline = time.monotonic() + call_timeout
         self.send({"id": request_id, "method": method, "params": params})
         while True:
             message = self.receive()
@@ -351,10 +408,10 @@ def join_thread(client, session, subscribe=False, require_idle=False):
     if thread["status"]["type"] != "notLoaded":
         if subscribe:
             # Rejoining a thread already owned by this server retains its settings.
-            client.call("thread/resume", {"threadId": session, "excludeTurns": True})
+            client.call("thread/resume", {"threadId": session, "excludeTurns": True}, timeout=client.resume_timeout)
         return thread
     params, settings = saved_resume_params(thread)
-    result = client.call("thread/resume", params)
+    result = client.call("thread/resume", params, timeout=client.resume_timeout)
     for key in ("model", "cwd", "approvalPolicy", "approvalsReviewer"):
         if result[key] != params[key]:
             raise ControlError("Codex did not restore saved " + key + "; no prompt was sent")
@@ -419,6 +476,8 @@ def resume_run(binary, session, prompt, model, effort, access):
         delta_items = set()
 
         while True:
+            client.stage = "turn/wait"
+            client.stage_timeout = 3600
             client.deadline = time.monotonic() + 3600
             event = client.events.pop(0) if client.events else client.receive()
             params = event.get("params", {})
@@ -506,12 +565,13 @@ def list_sessions(binary, count):
         seen_cursors = set()
         seen_ids = set()
         rows = []
-        deadline = time.monotonic() + 30
+        total = client.timeout if configured_timeout() is not None else max(client.timeout, 60)
+        deadline = time.monotonic() + total
         for _ in range(100):
-            client.timeout = min(15, deadline - time.monotonic())
-            if client.timeout <= 0:
+            page_timeout = min(client.timeout, deadline - time.monotonic())
+            if page_timeout <= 0:
                 raise ControlError("session listing timed out; results are incomplete")
-            page = client.call("thread/list", params)
+            page = client.call("thread/list", params, timeout=page_timeout)
             for thread in page["data"]:
                 if not count:
                     break

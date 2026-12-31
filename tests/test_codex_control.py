@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,6 +108,9 @@ class Peer(socketserver.BaseRequestHandler):
                         response["result"] = {"turn": {"id": "t1", "status": "inProgress"}}
                 else:
                     response["error"] = {"code": -32601, "message": "unexpected method"}
+                delay = self.server.method_delays.get(method)
+                if delay:
+                    time.sleep(delay)
                 self.send(response)
                 if method == "turn/start" and "error" not in response:
                     if self.server.scenario == "accepted_disconnect":
@@ -151,6 +155,7 @@ class Fixture(socketserver.ThreadingUnixStreamServer):
         self.calls = []
         self.scenario = scenario
         self.resume_overrides = {}
+        self.method_delays = {}
         self.stream_events = None
         self.final_turn = {"id": "t1", "status": "completed"}
         self.stream_gate = threading.Event()
@@ -211,7 +216,7 @@ class ControlTests(unittest.TestCase):
                         JAMSESSION_PYTHON_BIN=sys.executable, JAMSESSION_CODEX_SANDBOX="on",
                         FAKE_LOG=str(self.path / "cli-calls"))
         for key in ("JAMSESSION_HOME", "JAMSESSION_ADAPTER_DIR", "JAMSESSION_PROMPT_LITERAL",
-                    "JAMSESSION_STREAM", "JAMSESSION_STREAM_CLI"):
+                    "JAMSESSION_STREAM", "JAMSESSION_STREAM_CLI", "JAMSESSION_CODEX_CONTROL_TIMEOUT"):
             self.env.pop(key, None)
 
     def tearDown(self):
@@ -943,6 +948,45 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.path / "daemon-started").exists())
         self.assertEqual(result.stdout, "CONTROL_RESULT\n")
+
+    def test_control_default_timeouts_cover_slow_resume(self):
+        sys.path.insert(0, str(ROOT / "adapters"))
+        import _jamsession_codex_control as cc
+        self.assertGreaterEqual(cc.DEFAULT_CONTROL_TIMEOUT, 60)
+        self.assertGreaterEqual(cc.DEFAULT_RESUME_TIMEOUT, 120)
+        client = cc.Control(str(self.path / "control.sock"))
+        try:
+            self.assertEqual(client.timeout, cc.DEFAULT_CONTROL_TIMEOUT)
+            self.assertEqual(client.resume_timeout, cc.DEFAULT_RESUME_TIMEOUT)
+        finally:
+            client.close()
+
+    def test_control_timeout_reports_pre_input_resume_stage(self):
+        self.peer.scenario = "cold"
+        self.peer.method_delays["thread/resume"] = 0.6
+        self.env["JAMSESSION_CODEX_CONTROL_TIMEOUT"] = "0.2"
+        result = self.cli("run", "codex", "fixture", "model", "high", "read", "continue")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Codex control thread/resume timed out after 0.2s; no prompt was sent", result.stderr)
+        self.assertNotIn("turn/start", self.methods())
+
+    def test_control_timeout_reports_uncertain_turn_start(self):
+        self.peer.method_delays["turn/start"] = 0.6
+        self.env["JAMSESSION_CODEX_CONTROL_TIMEOUT"] = "0.2"
+        result = self.cli("run", "codex", "fixture", "model", "high", "read", "continue")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Codex control turn/start timed out after 0.2s; delivery is uncertain; do not resend blindly", result.stderr)
+        self.assertNotIn("jamsession_codex: timed out\n", result.stderr)
+
+    def test_control_invalid_timeout_env_fails_before_sending(self):
+        for bad in ("bogus", "0", "-5", "nan", "inf"):
+            with self.subTest(bad=bad):
+                self.peer.calls.clear()
+                self.env["JAMSESSION_CODEX_CONTROL_TIMEOUT"] = bad
+                result = self.cli("run", "codex", "fixture", "model", "high", "read", "continue")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("JAMSESSION_CODEX_CONTROL_TIMEOUT must be a positive number", result.stderr)
+                self.assertEqual(self.peer.calls, [])
 
 
 if __name__ == "__main__":

@@ -240,7 +240,7 @@ run_agent() {
   if [ "$JAMSESSION_SESSION" != new ] && [ -S "$control_socket" ] && [ "${#launch_options[@]}" -eq 0 ]; then
     local python_bin="${JAMSESSION_PYTHON_BIN:-python3}" control_status=0
     command -v "$python_bin" >/dev/null 2>&1 || jamsession_die "Codex control resume needs system Python 3"
-    export JAMSESSION_CODEX_CONTROL_SOCKET JAMSESSION_CWD
+    export JAMSESSION_CODEX_CONTROL_SOCKET JAMSESSION_CODEX_CONTROL_TIMEOUT JAMSESSION_CWD
     printf '%s' "$JAMSESSION_PROMPT" | (
       if jamsession_json_streaming; then export JAMSESSION_STREAM=1; fi
       exec "$python_bin" "$ADAPTER_DIR/_jamsession_codex_control.py" \
@@ -416,7 +416,7 @@ deliver_message() {
   jamsession_require_binary
   jamsession_native_message_settings
   command -v "$python_bin" >/dev/null 2>&1 || jamsession_die "Codex messaging needs system Python 3"
-  export JAMSESSION_CODEX_CONTROL_SOCKET
+  export JAMSESSION_CODEX_CONTROL_SOCKET JAMSESSION_CODEX_CONTROL_TIMEOUT
   printf '%s' "$JAMSESSION_PROMPT" | "$python_bin" "$ADAPTER_DIR/_jamsession_codex_control.py" \
     "$JAMSESSION_PROVIDER_BIN" "$intent" "$JAMSESSION_MESSAGE_SESSION" || status=$?
   if [ "$status" -eq 4 ]; then
@@ -448,7 +448,7 @@ case "${1:-help}" in
     jamsession_require_binary
     python_bin="${JAMSESSION_PYTHON_BIN:-python3}"
     command -v "$python_bin" >/dev/null 2>&1 || jamsession_die "Codex listing needs system Python 3"
-    export JAMSESSION_CWD
+    export JAMSESSION_CODEX_CONTROL_SOCKET JAMSESSION_CODEX_CONTROL_TIMEOUT JAMSESSION_CWD
     "$python_bin" "$ADAPTER_DIR/_jamsession_codex_control.py" "$JAMSESSION_PROVIDER_BIN" list "$count"
     ;;
   usage|status) jamsession_unsupported "$1" ;;
