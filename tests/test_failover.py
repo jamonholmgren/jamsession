@@ -260,6 +260,15 @@ class LatestTests(unittest.TestCase):
             return listings[harness]
         return failover.Latest(self.cache, ttl, lister)
 
+    def test_a_pinned_family_stays_at_that_version_even_with_a_newer_one_cached(self):
+        catalog = self.cache.with_name("models.toml")
+        catalog.write_text('[pin]\nswe = "swe-2"\n[model.swe]\nvia = [{ harness = "devin", id = "swe@latest" }]\n')
+        latest = self.latest({"devin": "swe-2-max\nswe-2-1-max\nswe-2-flash-max\n"})
+        self.assertEqual(latest.resolve("devin", "swe@latest"), "swe-2-1")
+        with mock.patch.dict(os.environ, {"JAMSESSION_MODELS": str(catalog)}):
+            self.assertEqual(latest.resolve("devin", "swe@latest"), "swe-2")
+            self.assertEqual(latest.resolve("devin", "swe-flash@latest"), "swe-2-flash")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="jamsession-latest-test-")
         self.cache = Path(self.temp.name) / "latest.json"

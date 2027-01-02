@@ -14,6 +14,9 @@
 # `<family>@latest`: each harness's newest listed ID in that family, so this
 # table always means the latest model. jamsession passes effort separately and
 # each adapter maps it (Devin and Cursor append it to the ID).
+# To hold a family at one version everywhere, for example while its newest costs extra:
+# [pin]
+# swe = "swe-2"
 # `efforts` maps a requested effort to one this harness accepts; unlisted
 # efforts pass through. `meter = false` means `jamsession usage` does not track
 # this pool (SWE and SWE Flash, free for now), so low usage never skips it.

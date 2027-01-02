@@ -77,6 +77,14 @@ def family_name(model: str) -> str:
     return family
 
 
+def pins() -> dict:
+    """models.toml's `[pin]` table: the version `<family>@latest` means here, for when the newest one costs extra."""
+    try:
+        return load_toml(models_path()).get("pin") or {}
+    except Failure:  # no catalog: nothing is pinned, and whoever needs the catalog reports it
+        return {}
+
+
 def family_of_id(model: str) -> str:
     key = model.strip().lower()
     return next((name for name, pattern in FAMILIES.items() if pattern.fullmatch(key)), "")
@@ -125,6 +133,8 @@ class Latest:
         family = family_name(model)
         if not family:
             return model
+        if pinned := pins().get(family):
+            return pinned
         key = f"{harness}/{family}"
         cache = self.load()
         entry = cache.get(key)
